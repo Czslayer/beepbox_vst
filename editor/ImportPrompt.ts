@@ -870,6 +870,8 @@ export class ImportPrompt implements Prompt {
 				song.key = key;
 				song.scale = 11;
 				song.rhythm = 1;
+				song.barBeats = [];
+				song.barTempos = [];
 				song.layeredInstruments = false;
 				song.patternInstruments = pitchChannels.some(channel => channel.instruments.length > 1) || noiseChannels.some(channel => channel.instruments.length > 1);
 				

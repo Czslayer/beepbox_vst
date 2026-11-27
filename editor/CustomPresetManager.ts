@@ -1,10 +1,12 @@
 // Copyright (c) John Nesky and contributing authors, distributed under the MIT license, see accompanying the LICENSE.md file.
 
+import {Config} from "../synth/SynthConfig.js";
+
 export interface CustomPreset {
 	id: string;
 	name: string;
 	isNoise: boolean;
-	instruments: any[]; // Array of 1 to 4 instrument JSON objects
+	instruments: any[];
 	created: number;
 }
 
@@ -37,7 +39,7 @@ export class CustomPresetManager {
 
 	public static savePreset(name: string, isNoise: boolean, instruments: any[]): CustomPreset {
 		const all = CustomPresetManager.getAllPresets();
-		const limitedInstruments = instruments.slice(0, 4); // Max 4 simultaneous instruments per channel preset
+		const limitedInstruments = instruments.slice(0, Config.layeredInstrumentCountMax);
 		const newPreset: CustomPreset = {
 			id: "cp_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
 			name: name.trim() || "Untitled Custom Preset",
@@ -87,7 +89,7 @@ export class CustomPresetManager {
 						id: "cp_" + Date.now() + "_" + Math.floor(Math.random() * 10000),
 						name: String(p.name).trim(),
 						isNoise: Boolean(p.isNoise),
-						instruments: p.instruments.slice(0, 4),
+						instruments: p.instruments.slice(0, Config.layeredInstrumentCountMax),
 						created: p.created || Date.now()
 					});
 					addedCount++;

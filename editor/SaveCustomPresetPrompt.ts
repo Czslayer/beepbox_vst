@@ -19,7 +19,7 @@ export class SaveCustomPresetPrompt implements Prompt {
 	constructor(private _doc: SongDocument) {
 		const channel: Channel = this._doc.song.channels[this._doc.channel];
 		const isNoise: boolean = this._doc.song.getChannelIsNoise(this._doc.channel);
-		const instrumentCount: number = Math.min(4, channel.instruments.length); // Max 4 simultaneous instruments per preset in each channel
+		const instrumentCount: number = Math.min(Config.layeredInstrumentCountMax, channel.instruments.length);
 		
 		const instrumentNames: string[] = [];
 		for (let i = 0; i < instrumentCount; i++) {
@@ -33,7 +33,7 @@ export class SaveCustomPresetPrompt implements Prompt {
 		this.container = div({class: "prompt noSelection", style: "width: 320px;"},
 			h2("Save Channel Preset"),
 			p({style: `font-size: smaller; color: ${ColorConfig.secondaryText}; margin: 0.5em 0;`},
-				"Saves all " + instrumentCount + " instrument(s) in this channel as a reusable custom preset (max 4 simultaneous instruments)."
+				"Saves all " + instrumentCount + " instrument(s) in this channel as a reusable custom preset."
 			),
 			div({style: `font-size: 11px; color: ${ColorConfig.secondaryText}; margin-bottom: 0.5em;`},
 				"Channel Type: " + (isNoise ? "Noise / Drum" : "Pitched") + " • Included: " + instrumentNames.join(", ")
@@ -78,7 +78,7 @@ export class SaveCustomPresetPrompt implements Prompt {
 		const name = this._nameInput.value.trim() || "Untitled Custom Preset";
 		const channel: Channel = this._doc.song.channels[this._doc.channel];
 		const isNoise: boolean = this._doc.song.getChannelIsNoise(this._doc.channel);
-		const instrumentCount: number = Math.min(4, channel.instruments.length);
+		const instrumentCount: number = Math.min(Config.layeredInstrumentCountMax, channel.instruments.length);
 
 		const instJsonArray: any[] = [];
 		for (let i = 0; i < instrumentCount; i++) {

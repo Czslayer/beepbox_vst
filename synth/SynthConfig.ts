@@ -264,13 +264,13 @@ export class Config {
 	public static readonly reverbRange: number = 4;
 	public static readonly reverbDelayBufferSize: number = 16384; // TODO: Compute a buffer size based on sample rate.
 	public static readonly reverbDelayBufferMask: number = Config.reverbDelayBufferSize - 1; // TODO: Compute a buffer size based on sample rate.
-	public static readonly beatsPerBarMin: number = 3;
+	public static readonly beatsPerBarMin: number = 2;
 	public static readonly beatsPerBarMax: number = 16;
 	public static readonly barCountMin: number = 1;
 	public static readonly barCountMax: number = 1028;
 	public static readonly instrumentCountMin: number = 1;
-	public static readonly layeredInstrumentCountMax: number = 4;
-	public static readonly patternInstrumentCountMax: number = 10;
+	public static readonly layeredInstrumentCountMax: number = 64;
+	public static readonly patternInstrumentCountMax: number = 64;
 	public static readonly partsPerBeat: number = 24;
 	public static readonly ticksPerPart: number = 2;
 	public static readonly rhythms: DictionaryArray<Rhythm> = toNameMap([

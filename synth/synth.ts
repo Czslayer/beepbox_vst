@@ -143,7 +143,7 @@ const enum SongTagCode {
 	algorithm           = CharCode.A, // added in BeepBox URL version 6
 	feedbackAmplitude   = CharCode.B, // added in BeepBox URL version 6
 	chord               = CharCode.C, // added in BeepBox URL version 7, DEPRECATED
-//	                    = CharCode.D, // added in JummBox URL version 3(?) for detune, DEPRECATED
+	timeSignaturesRLE   = CharCode.D, // RLE per-bar time signatures (supports up to barCountMax)
 	envelopes           = CharCode.E, // added in BeepBox URL version 6 for FM operator envelopes, repurposed in 9 for general envelopes.
 	feedbackType        = CharCode.F, // added in BeepBox URL version 6
 //	                    = CharCode.G, // added in JummBox URL version 3 for arpeggioSpeed, DEPRECATED
@@ -163,9 +163,10 @@ const enum SongTagCode {
 //	                    = CharCode.U, // added in JummBox URL version 4(?) for channelNames
 	feedbackEnvelope    = CharCode.V, // added in BeepBox URL version 6, DEPRECATED
 	pulseWidth          = CharCode.W, // added in BeepBox URL version 7
-//	                    = CharCode.X, // added in JummBox URL version 4 for aliases, DEPRECATED
-//	                    = CharCode.Y,
-//	                    = CharCode.Z,
+	extendedPatterns    = CharCode.X, // extended note data for polyphonic / multi-time-signature patterns
+	sustainPedal        = CharCode.Y, // added for sustain pedal markings
+	timeSignatures      = CharCode.Z, // legacy per-bar time signatures
+	barTemposRLE        = CharCode.NUM_0, // RLE per-bar tempos
 //	                    = CharCode.NUM_0,
 //	                    = CharCode.NUM_1,
 //	                    = CharCode.NUM_2,
@@ -252,6 +253,7 @@ class BitFieldWriter {
 	
 	public clear() {
 		this._index = 0;
+		this._bits.length = 0;
 	}
 	
 	public write(bitCount: number, value: number): void {
@@ -387,10 +389,53 @@ export class Note {
 	}
 }
 
+export interface PedalMarker {
+	step32: number;
+	pitch: number;
+}
+
 export class Pattern {
 	public notes: Note[] = [];
 	public readonly instruments: number[] = [0];
+	public pedalMarkers: PedalMarker[] = [];
 	
+	public isPedalDownAt(part: number): boolean {
+		if (this.pedalMarkers == null || this.pedalMarkers.length == 0) return false;
+		const step32: number = Math.floor(part / 3);
+		let count: number = 0;
+		for (const m of this.pedalMarkers) {
+			if (m.step32 <= step32) {
+				count++;
+			}
+		}
+		return (count % 2) === 1;
+	}
+
+	public isNoteSustainedAt(note: Note, currentPart: number): boolean {
+		if (this.pedalMarkers == null || this.pedalMarkers.length == 0) return false;
+		if (note.start > currentPart) return false;
+		if (note.end > currentPart) return true;
+		
+		if (!this.isPedalDownAt(currentPart)) return false;
+		
+		const currentStep32: number = Math.floor(currentPart / 3);
+		const noteEndStep32: number = Math.floor(note.end / 3);
+		
+		let latestMarkerIndex: number = -1;
+		for (let i = 0; i < this.pedalMarkers.length; i++) {
+			if (this.pedalMarkers[i].step32 <= currentStep32) {
+				latestMarkerIndex = i;
+			}
+		}
+		if (latestMarkerIndex === -1) return false;
+		
+		const latestMarkerStep: number = this.pedalMarkers[latestMarkerIndex].step32;
+		if (noteEndStep32 < latestMarkerStep) {
+			return false;
+		}
+		return true;
+	}
+
 	public cloneNotes(): Note[] {
 		const result: Note[] = [];
 		for (const note of this.notes) {
@@ -403,6 +448,7 @@ export class Pattern {
 		this.notes.length = 0;
 		this.instruments[0] = 0;
 		this.instruments.length = 1;
+		this.pedalMarkers = [];
 	}
 	
 	public toJsonObject(song: Song): any {
@@ -431,10 +477,25 @@ export class Pattern {
 		if (song.patternInstruments) {
 			patternObject["instruments"] = this.instruments.map(i => i + 1);
 		}
+		if (this.pedalMarkers != null && this.pedalMarkers.length > 0) {
+			patternObject["pedalMarkers"] = this.pedalMarkers.map(m => ({step32: m.step32, pitch: m.pitch}));
+		}
 		return patternObject;
 	}
 	
 	public fromJsonObject(patternObject: any, song: Song, channel: Channel, importedPartsPerBeat: number, isNoiseChannel: boolean): void {
+		const maxBeatsPerBar: number = (song.barBeats != null && song.barBeats.length > 0)
+			? Math.max(song.beatsPerBar, ...song.barBeats)
+			: song.beatsPerBar;
+		if (Array.isArray(patternObject["pedalMarkers"])) {
+			this.pedalMarkers = patternObject["pedalMarkers"].map((m: any) => ({
+				step32: clamp(0, maxBeatsPerBar * 8 - 1, m["step32"] | 0),
+				pitch: clamp(0, Config.maxPitch, m["pitch"] | 0)
+			}));
+			this.pedalMarkers.sort((a, b) => a.step32 - b.step32);
+		} else {
+			this.pedalMarkers = [];
+		}
 		if (song.patternInstruments) {
 			if (Array.isArray(patternObject["instruments"])) {
 				const instruments: any[] = patternObject["instruments"];
@@ -450,7 +511,7 @@ export class Pattern {
 		}
 		
 		if (patternObject["notes"] && patternObject["notes"].length > 0) {
-			const maxNoteCount: number = Math.min(song.beatsPerBar * Config.partsPerBeat, patternObject["notes"].length >>> 0);
+			const maxNoteCount: number = Math.min(maxBeatsPerBar * Config.partsPerBeat, patternObject["notes"].length >>> 0);
 			
 			// TODO: Consider supporting notes specified in any timing order, sorting them and truncating as necessary.
 			let tickClock: number = 0;
@@ -485,7 +546,7 @@ export class Pattern {
 					
 					const size: number = (pointObject["volume"] == undefined) ? 3 : Math.max(0, Math.min(3, Math.round((pointObject["volume"] | 0) * 3 / 100)));
 					
-					if (time > song.beatsPerBar * Config.partsPerBeat) continue;
+					if (time > maxBeatsPerBar * Config.partsPerBeat) continue;
 					if (note.pins.length == 0) {
 						if (time < noteClock) continue;
 						note.start = time;
@@ -1140,6 +1201,7 @@ export class Instrument {
 				break;
 			case InstrumentType.soundfont:
 				this.chord = Config.chords.dictionary["simultaneous"].index;
+				this.soundfontName = "";
 				this.soundfontBank = 0;
 				this.soundfontProgram = 0;
 				this.soundfontIsDrum = isNoiseChannel;
@@ -2037,7 +2099,7 @@ export class Channel {
 export class Song {
 	private static readonly _format: string = "BeepBox";
 	private static readonly _oldestVersion: number = 2;
-	private static readonly _latestVersion: number = 10;
+	private static readonly _latestVersion: number = 11;
 	
 	public scale: number;
 	public key: number;
@@ -2098,7 +2160,14 @@ export class Song {
 		if (bar !== undefined && this.barBeats != null && this.barBeats.length > 0) {
 			const b = Math.floor(bar);
 			if (b >= 0) {
-				return this.barBeats[b % this.barBeats.length];
+				if (b < this.barBeats.length && this.barBeats[b] > 0) {
+					return this.barBeats[b];
+				}
+				for (let i = Math.min(b, this.barBeats.length - 1); i >= 0; i--) {
+					if (this.barBeats[i] > 0) {
+						return this.barBeats[i];
+					}
+				}
 			}
 		}
 		return this.beatsPerBar;
@@ -2120,7 +2189,9 @@ export class Song {
 		this.loopStart = 0;
 		this.loopLength = 4;
 		this.tempo = 150;
+		this.barTempos = [];
 		this.beatsPerBar = 8;
+		this.barBeats = [];
 		this.barCount = 16;
 		this.patternsPerChannel = 8;
 		this.rhythm = 1;
@@ -2324,13 +2395,38 @@ export class Song {
 					}
 					buffer.push(SongTagCode.stringSustain, base64IntToCharCode[instrument.stringSustain | (instrument.stringSustainType << 5)]);
 				} else if (instrument.type == InstrumentType.soundfont) {
+					const sfNameStr: string = (instrument.soundfontName || "").trim();
+					let nameBytes: Uint8Array | null = null;
+					if (sfNameStr.length > 0) {
+						const encoded: Uint8Array = (typeof TextEncoder !== "undefined")
+							? new TextEncoder().encode(sfNameStr)
+							: Uint8Array.from(Array.from(sfNameStr).map(ch => ch.charCodeAt(0) & 0xff));
+						nameBytes = encoded.length > 255 ? encoded.subarray(0, 255) : encoded;
+					}
+					const sfFlags: number = (instrument.soundfontIsDrum ? 1 : 0) | (nameBytes && nameBytes.length > 0 ? 2 : 0);
 					buffer.push(SongTagCode.soundfont,
 						base64IntToCharCode[(instrument.soundfontBank >> 6) & 63],
 						base64IntToCharCode[instrument.soundfontBank & 63],
 						base64IntToCharCode[(instrument.soundfontProgram >> 6) & 63],
 						base64IntToCharCode[instrument.soundfontProgram & 63],
-						base64IntToCharCode[instrument.soundfontIsDrum ? 1 : 0]
+						base64IntToCharCode[sfFlags]
 					);
+					if (nameBytes && nameBytes.length > 0) {
+						const nameBits: BitFieldWriter = new BitFieldWriter();
+						nameBits.write(8, nameBytes.length);
+						for (let b = 0; b < nameBytes.length; b++) {
+							nameBits.write(8, nameBytes[b]);
+						}
+						let nameStrLen: number = nameBits.lengthBase64();
+						const nameDigits: number[] = [];
+						while (nameStrLen > 0) {
+							nameDigits.unshift(base64IntToCharCode[nameStrLen & 0x3f]);
+							nameStrLen = nameStrLen >> 6;
+						}
+						buffer.push(base64IntToCharCode[nameDigits.length]);
+						Array.prototype.push.apply(buffer, nameDigits);
+						nameBits.encodeBase64(buffer);
+					}
 				} else {
 					throw new Error("Unknown instrument type.");
 				}
@@ -2372,10 +2468,13 @@ export class Song {
 			for (let i: number = 0; i < recentPitches.length; i++) {
 				recentPitches[i] += octaveOffset;
 			}
+			channel.markSubChannelsDirty();
 			channel.syncSubChannels();
-			for (let p: number = 0; p < channel.patterns.length; p++) {
+			const baseMaxParts: number = this.beatsPerBar * Config.partsPerBeat;
+			for (let p: number = 0; p < this.patternsPerChannel; p++) {
 				const pattern: Pattern = channel.patterns[p];
 				const mainPattern: Pattern = (channel.mainVoicePatterns && channel.mainVoicePatterns[p]) ? channel.mainVoicePatterns[p] : pattern;
+
 				if (this.patternInstruments) {
 					const instrumentCount: number = validateRange(Config.instrumentCountMin, maxInstrumentsPerPattern, pattern.instruments.length);
 					bits.write(neededInstrumentCountBits, instrumentCount - Config.instrumentCountMin);
@@ -2384,7 +2483,32 @@ export class Song {
 					}
 				}
 				
-				if (mainPattern.notes.length > 0) {
+				let canEncodeInBaseStream: boolean = mainPattern.notes.length > 0;
+				if (canEncodeInBaseStream) {
+					let checkPart: number = 0;
+					for (const note of mainPattern.notes) {
+						if (note.start < checkPart || note.end <= note.start || note.end > baseMaxParts || note.pitches.length < 1 || note.pitches.length > Config.maxChordSize || note.pins.length < 2 || note.pins[0].time !== 0 || note.pins[0].interval !== 0) {
+							canEncodeInBaseStream = false;
+							break;
+						}
+						let prevPinTime: number = 0;
+						for (let pi = 1; pi < note.pins.length; pi++) {
+							const pt: number = note.pins[pi].time;
+							if (pt <= prevPinTime) {
+								canEncodeInBaseStream = false;
+								break;
+							}
+							prevPinTime = pt;
+						}
+						if (!canEncodeInBaseStream || prevPinTime !== (note.end - note.start)) {
+							canEncodeInBaseStream = false;
+							break;
+						}
+						checkPart = note.end;
+					}
+				}
+				
+				if (canEncodeInBaseStream) {
 					bits.write(1, 1);
 					
 					let curPart: number = 0;
@@ -2480,9 +2604,9 @@ export class Song {
 						curPart = note.end;
 					}
 					
-					if (curPart < this.beatsPerBar * Config.partsPerBeat) {
+					if (curPart < baseMaxParts) {
 						bits.write(2, 0); // rest
-						bits.writePartDuration(this.beatsPerBar * Config.partsPerBeat - curPart);
+						bits.writePartDuration(baseMaxParts - curPart);
 					}
 				} else {
 					bits.write(1, 0);
@@ -2499,21 +2623,46 @@ export class Song {
 		Array.prototype.push.apply(buffer, digits); // append digits to buffer.
 		bits.encodeBase64(buffer);
 		
-		// Encode polyphonic patterns (patterns containing overlapping notes or sub-channel notes)
-		const polyPatterns: {channelIndex: number, patternIndex: number, pattern: Pattern}[] = [];
+		// Append extended note data at the end of the URL for all patterns that are polyphonic,
+		// belong to a different time signature, or extend beyond the base time signature.
+		const extPatterns: {channelIndex: number, patternIndex: number, pattern: Pattern}[] = [];
+		const baseMaxPartsGlobal: number = this.beatsPerBar * Config.partsPerBeat;
 		for (let channelIndex: number = 0; channelIndex < this.getChannelCount(); channelIndex++) {
 			const channel: Channel = this.channels[channelIndex];
-			channel.syncSubChannels();
+			const usedInOtherTs: boolean[] = [];
+			if (this.barBeats != null && this.barBeats.length > 0) {
+				for (let b = 0; b < this.barCount; b++) {
+					if (this.getBeatsPerBar(b) !== this.beatsPerBar) {
+						const patIdx = channel.bars[b] - 1;
+						if (patIdx >= 0 && patIdx < this.patternsPerChannel) {
+							usedInOtherTs[patIdx] = true;
+						}
+					}
+				}
+			}
 			for (let patternIndex: number = 0; patternIndex < this.patternsPerChannel; patternIndex++) {
 				const pat: Pattern = channel.patterns[patternIndex];
+				if (pat.notes.length === 0) continue;
 				const mainPattern: Pattern | undefined = channel.mainVoicePatterns ? channel.mainVoicePatterns[patternIndex] : undefined;
 				
-				const sortedNotes: Note[] = pat.notes.slice().sort((a, b) => a.start - b.start || a.end - b.end);
-				let hasOverlap: boolean = false;
+				let isValidForBase: boolean = true;
 				let lastEnd: number = 0;
-				for (const n of sortedNotes) {
-					if (n.start < lastEnd) {
-						hasOverlap = true;
+				for (const n of pat.notes) {
+					if (n.start < lastEnd || n.end <= n.start || n.end > baseMaxPartsGlobal || n.pitches.length < 1 || n.pitches.length > Config.maxChordSize || n.pins.length < 2 || n.pins[0].time !== 0 || n.pins[0].interval !== 0) {
+						isValidForBase = false;
+						break;
+					}
+					let prevPinTime: number = 0;
+					for (let pi = 1; pi < n.pins.length; pi++) {
+						const pt: number = n.pins[pi].time;
+						if (pt <= prevPinTime) {
+							isValidForBase = false;
+							break;
+						}
+						prevPinTime = pt;
+					}
+					if (!isValidForBase || prevPinTime !== (n.end - n.start)) {
+						isValidForBase = false;
 						break;
 					}
 					lastEnd = n.end;
@@ -2528,52 +2677,157 @@ export class Song {
 					}
 				}
 				const mainLen: number = mainPattern ? mainPattern.notes.length : 0;
-				if (hasOverlap || hasSubNotes || pat.notes.length > mainLen || pat.notes.length > 1) {
-					polyPatterns.push({channelIndex, patternIndex, pattern: pat});
+				if (!isValidForBase || hasSubNotes || pat.notes.length !== mainLen || usedInOtherTs[patternIndex]) {
+					extPatterns.push({channelIndex, patternIndex, pattern: pat});
 				}
 			}
 		}
 
-		if (polyPatterns.length > 0) {
-			const polyBits: BitFieldWriter = new BitFieldWriter();
-			polyBits.write(8, polyPatterns.length);
-			for (const item of polyPatterns) {
-				polyBits.write(8, item.channelIndex);
-				polyBits.write(8, item.patternIndex);
-				polyBits.write(4, Math.min(15, item.pattern.instruments.length));
-				for (let i = 0; i < Math.min(15, item.pattern.instruments.length); i++) {
-					polyBits.write(6, item.pattern.instruments[i]);
+		if (extPatterns.length > 0) {
+			const extBits: BitFieldWriter = new BitFieldWriter();
+			extBits.write(4, 2); // Extended pattern block format v2 (7-bit instrument count)
+			extBits.write(16, extPatterns.length);
+			for (const item of extPatterns) {
+				extBits.write(8, item.channelIndex);
+				extBits.write(12, item.patternIndex);
+				const instLen: number = Math.min(Config.layeredInstrumentCountMax, item.pattern.instruments.length);
+				extBits.write(7, instLen);
+				for (let i = 0; i < instLen; i++) {
+					extBits.write(6, item.pattern.instruments[i]);
 				}
-				polyBits.write(8, item.pattern.notes.length);
-				for (const note of item.pattern.notes) {
-					polyBits.write(10, Math.max(0, Math.min(1023, note.start)));
-					polyBits.write(10, Math.max(0, Math.min(1023, note.end)));
-					polyBits.write(1, note.continuesLastPattern ? 1 : 0);
-					polyBits.write(4, Math.min(Config.maxChordSize, note.pitches.length));
-					for (let p = 0; p < Math.min(Config.maxChordSize, note.pitches.length); p++) {
-						polyBits.write(8, Math.max(0, Math.min(255, note.pitches[p])));
+				const noteCount: number = Math.min(4095, item.pattern.notes.length);
+				extBits.write(12, noteCount);
+				for (let nIdx = 0; nIdx < noteCount; nIdx++) {
+					const note = item.pattern.notes[nIdx];
+					extBits.write(12, Math.max(0, Math.min(4095, note.start)));
+					extBits.write(12, Math.max(0, Math.min(4095, note.end)));
+					extBits.write(1, note.continuesLastPattern ? 1 : 0);
+					const pitchLen: number = Math.min(Config.maxChordSize, note.pitches.length);
+					extBits.write(4, pitchLen);
+					for (let p = 0; p < pitchLen; p++) {
+						extBits.write(8, Math.max(0, Math.min(255, note.pitches[p])));
 					}
-					polyBits.write(6, Math.min(63, note.pins.length));
-					for (const pin of note.pins) {
-						polyBits.write(8, Math.max(0, Math.min(255, pin.interval + 128)));
-						polyBits.write(10, Math.max(0, Math.min(1023, pin.time)));
-						polyBits.write(bitsPerNoteSize, Math.max(0, Math.min(Config.noteSizeMax, pin.size)));
+					const pinLen: number = Math.min(1023, note.pins.length);
+					extBits.write(10, pinLen);
+					for (let k = 0; k < pinLen; k++) {
+						const pin = note.pins[k];
+						extBits.write(9, Math.max(0, Math.min(511, pin.interval + 256)));
+						extBits.write(12, Math.max(0, Math.min(4095, pin.time)));
+						extBits.write(bitsPerNoteSize, Math.max(0, Math.min(Config.noteSizeMax, pin.size)));
 					}
 				}
 			}
 
-			let polyStringLength: number = polyBits.lengthBase64();
-			let polyDigits: number[] = [];
-			while (polyStringLength > 0) {
-				polyDigits.unshift(base64IntToCharCode[polyStringLength & 0x3f]);
-				polyStringLength = polyStringLength >> 6;
+			let extStringLength: number = extBits.lengthBase64();
+			let extDigits: number[] = [];
+			while (extStringLength > 0) {
+				extDigits.unshift(base64IntToCharCode[extStringLength & 0x3f]);
+				extStringLength = extStringLength >> 6;
 			}
-			buffer.push(SongTagCode.polyphonicPatterns);
-			buffer.push(base64IntToCharCode[polyDigits.length]);
-			Array.prototype.push.apply(buffer, polyDigits);
-			polyBits.encodeBase64(buffer);
+			buffer.push(SongTagCode.extendedPatterns);
+			buffer.push(base64IntToCharCode[extDigits.length]);
+			Array.prototype.push.apply(buffer, extDigits);
+			extBits.encodeBase64(buffer);
 		}
 		
+		const sustainPatterns: {channelIndex: number, patternIndex: number, pedalMarkers: PedalMarker[]}[] = [];
+		for (let channelIndex: number = 0; channelIndex < this.channels.length; channelIndex++) {
+			for (let patternIndex: number = 0; patternIndex < this.patternsPerChannel; patternIndex++) {
+				const pat: Pattern = this.channels[channelIndex].patterns[patternIndex];
+				if (pat.pedalMarkers != null && pat.pedalMarkers.length > 0) {
+					sustainPatterns.push({channelIndex, patternIndex, pedalMarkers: pat.pedalMarkers});
+				}
+			}
+		}
+		if (sustainPatterns.length > 0) {
+			const susBits: BitFieldWriter = new BitFieldWriter();
+			susBits.write(8, 0); // Sentinel 0 signals V2 16-bit / 12-bit widths
+			susBits.write(16, sustainPatterns.length);
+			for (const item of sustainPatterns) {
+				susBits.write(8, item.channelIndex);
+				susBits.write(12, item.patternIndex);
+				const markerCount: number = Math.min(4095, item.pedalMarkers.length);
+				susBits.write(12, markerCount);
+				for (let m = 0; m < markerCount; m++) {
+					susBits.write(10, Math.max(0, Math.min(1023, item.pedalMarkers[m].step32)));
+					susBits.write(8, Math.max(0, Math.min(255, item.pedalMarkers[m].pitch)));
+				}
+			}
+			let susStringLength: number = susBits.lengthBase64();
+			let susDigits: number[] = [];
+			while (susStringLength > 0) {
+				susDigits.unshift(base64IntToCharCode[susStringLength & 0x3f]);
+				susStringLength = susStringLength >> 6;
+			}
+			buffer.push(SongTagCode.sustainPedal);
+			buffer.push(base64IntToCharCode[susDigits.length]);
+			Array.prototype.push.apply(buffer, susDigits);
+			susBits.encodeBase64(buffer);
+		}
+
+		if (this.barBeats != null && this.barBeats.length > 0) {
+			const runs: {val: number, len: number}[] = [];
+			const totalLen: number = Math.min(Config.barCountMax, this.barBeats.length);
+			for (let b = 0; b < totalLen; b++) {
+				const val: number = Math.max(0, Math.min(31, this.barBeats[b] | 0));
+				if (runs.length > 0 && runs[runs.length - 1].val === val && runs[runs.length - 1].len < 4095) {
+					runs[runs.length - 1].len++;
+				} else {
+					runs.push({val, len: 1});
+				}
+			}
+			if (runs.length > 0) {
+				const tsBits: BitFieldWriter = new BitFieldWriter();
+				tsBits.write(12, runs.length);
+				for (const r of runs) {
+					tsBits.write(5, r.val);
+					tsBits.write(12, r.len);
+				}
+				let tsStringLength: number = tsBits.lengthBase64();
+				let tsDigits: number[] = [];
+				while (tsStringLength > 0) {
+					tsDigits.unshift(base64IntToCharCode[tsStringLength & 0x3f]);
+					tsStringLength = tsStringLength >> 6;
+				}
+				buffer.push(SongTagCode.timeSignaturesRLE);
+				buffer.push(base64IntToCharCode[tsDigits.length]);
+				Array.prototype.push.apply(buffer, tsDigits);
+				tsBits.encodeBase64(buffer);
+			}
+		}
+
+		if (this.barTempos != null && this.barTempos.some(t => t > 0)) {
+			const tempoRuns: {val: number, len: number}[] = [];
+			const totalTempoLen: number = Math.min(Config.barCountMax, this.barTempos.length);
+			for (let b = 0; b < totalTempoLen; b++) {
+				const rawVal: number = (this.barTempos[b] | 0);
+				const val: number = rawVal > 0 ? Math.max(Config.tempoMin, Math.min(Config.tempoMax, rawVal)) : 0;
+				if (tempoRuns.length > 0 && tempoRuns[tempoRuns.length - 1].val === val && tempoRuns[tempoRuns.length - 1].len < 4095) {
+					tempoRuns[tempoRuns.length - 1].len++;
+				} else {
+					tempoRuns.push({val, len: 1});
+				}
+			}
+			if (tempoRuns.length > 0) {
+				const btBits: BitFieldWriter = new BitFieldWriter();
+				btBits.write(12, tempoRuns.length);
+				for (const r of tempoRuns) {
+					btBits.write(9, r.val);
+					btBits.write(12, r.len);
+				}
+				let btStringLength: number = btBits.lengthBase64();
+				const btDigits: number[] = [];
+				while (btStringLength > 0) {
+					btDigits.unshift(base64IntToCharCode[btStringLength & 0x3f]);
+					btStringLength = btStringLength >> 6;
+				}
+				buffer.push(SongTagCode.barTemposRLE);
+				buffer.push(base64IntToCharCode[btDigits.length]);
+				Array.prototype.push.apply(buffer, btDigits);
+				btBits.encodeBase64(buffer);
+			}
+		}
+
 		const maxApplyArgs: number = 64000;
 		if (buffer.length < maxApplyArgs) {
 			// Note: Function.apply may break for long argument lists. 
@@ -2627,6 +2881,7 @@ export class Song {
 		const beforeEight: boolean = version < 8;
 		const beforeNine:  boolean = version < 9;
 		const beforeTen:   boolean = version < 10;
+		const beforeEleven: boolean = version < 11;
 		this.initToDefault(beforeNine);
 		
 		if (beforeThree) {
@@ -2654,6 +2909,8 @@ export class Song {
 		}
 		
 		let legacyGlobalReverb: number = 0; // beforeNine reverb was song-global, record that reverb here and adapt it to instruments as needed.
+		this.barBeats = [];
+		this.barTempos = [];
 		
 		let instrumentChannelIterator: number = 0;
 		let instrumentIndexIterator: number = -1;
@@ -2751,6 +3008,9 @@ export class Song {
 						patterns[pattern] = new Pattern();
 					}
 					patterns.length = this.patternsPerChannel;
+					for (const p of patterns) {
+						p.pedalMarkers = [];
+					}
 				}
 			} break;
 			case SongTagCode.instrumentCount: {
@@ -2779,10 +3039,13 @@ export class Song {
 					const instrumentsFlagBits: number = base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
 					this.layeredInstruments = (instrumentsFlagBits & (1 << 1)) != 0;
 					this.patternInstruments = (instrumentsFlagBits & (1 << 0)) != 0;
+					const maxInstForVersion: number = beforeEleven
+						? Math.max(this.layeredInstruments ? 4 : Config.instrumentCountMin, this.patternInstruments ? 10 : Config.instrumentCountMin)
+						: this.getMaxInstrumentsPerChannel();
 					for (let channelIndex: number = 0; channelIndex < this.getChannelCount(); channelIndex++) {
 						let instrumentCount: number = 1;
 						if (this.layeredInstruments || this.patternInstruments) {
-							instrumentCount = validateRange(Config.instrumentCountMin, this.getMaxInstrumentsPerChannel(), base64CharCodeToInt[compressed.charCodeAt(charIndex++)] + Config.instrumentCountMin);
+							instrumentCount = validateRange(Config.instrumentCountMin, maxInstForVersion, base64CharCodeToInt[compressed.charCodeAt(charIndex++)] + Config.instrumentCountMin);
 						}
 						const channel: Channel = this.channels[channelIndex];
 						const isNoiseChannel: boolean = this.getChannelIsNoise(channelIndex);
@@ -3008,10 +3271,33 @@ export class Song {
 				const instrument: Instrument = this.channels[instrumentChannelIterator].instruments[instrumentIndexIterator];
 				const bank: number = (base64CharCodeToInt[compressed.charCodeAt(charIndex++)] << 6) | base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
 				const program: number = (base64CharCodeToInt[compressed.charCodeAt(charIndex++)] << 6) | base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
-				const isDrum: boolean = base64CharCodeToInt[compressed.charCodeAt(charIndex++)] == 1;
+				const sfFlags: number = base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
+				const isDrum: boolean = (sfFlags & 1) != 0;
+				const hasName: boolean = (sfFlags & 2) != 0;
 				instrument.soundfontBank = bank;
 				instrument.soundfontProgram = program;
 				instrument.soundfontIsDrum = isDrum;
+				if (hasName) {
+					let bitStringLengthLength: number = validateRange(1, 4, base64CharCodeToInt[compressed.charCodeAt(charIndex++)]);
+					let bitStringLength: number = 0;
+					while (bitStringLengthLength > 0) {
+						bitStringLength = bitStringLength << 6;
+						bitStringLength += base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
+						bitStringLengthLength--;
+					}
+					const nameBits: BitFieldReader = new BitFieldReader(compressed, charIndex, charIndex + bitStringLength);
+					charIndex += bitStringLength;
+					const byteCount: number = nameBits.read(8);
+					const bytes: Uint8Array = new Uint8Array(byteCount);
+					for (let b = 0; b < byteCount; b++) {
+						bytes[b] = nameBits.read(8);
+					}
+					instrument.soundfontName = (typeof TextDecoder !== "undefined")
+						? new TextDecoder().decode(bytes)
+						: String.fromCharCode.apply(null, Array.from(bytes));
+				} else {
+					instrument.soundfontName = "";
+				}
 			} break;
 			case SongTagCode.fadeInOut: {
 				if (beforeNine) {
@@ -3473,7 +3759,9 @@ export class Song {
 				while (true) {
 					const channel: Channel = this.channels[channelIndex];
 					const isNoiseChannel: boolean = this.getChannelIsNoise(channelIndex);
-					const maxInstrumentsPerPattern: number = this.getMaxInstrumentsPerPattern(channelIndex);
+					const maxInstrumentsPerPattern: number = beforeEleven
+						? (this.layeredInstruments ? Math.min(4, channel.instruments.length) : 1)
+						: this.getMaxInstrumentsPerPattern(channelIndex);
 					const neededInstrumentCountBits: number = Song.getNeededBits(maxInstrumentsPerPattern - Config.instrumentCountMin);
 					const neededInstrumentIndexBits: number = Song.getNeededBits(channel.instruments.length - 1);
 					
@@ -3484,9 +3772,10 @@ export class Song {
 					for (let i: number = 0; i < recentPitches.length; i++) {
 						recentPitches[i] += octaveOffset;
 					}
+					const baseMaxParts: number = this.beatsPerBar * Config.partsPerBeat;
 					for (let i: number = 0; i < this.patternsPerChannel; i++) {
 						const newPattern: Pattern = channel.patterns[i];
-						
+
 						if (beforeNine) {
 							newPattern.instruments[0] = validateRange(0, channel.instruments.length - 1, bits.read(neededInstrumentIndexBits));
 							newPattern.instruments.length = 1;
@@ -3511,7 +3800,7 @@ export class Song {
 						let curPart: number = 0;
 						const newNotes: Note[] = newPattern.notes;
 						let noteCount: number = 0;
-						while (curPart < this.beatsPerBar * Config.partsPerBeat) {
+						while (curPart < baseMaxParts) {
 							
 							const useOldShape: boolean = bits.read(1) == 1;
 							let newNote: boolean = false;
@@ -3577,6 +3866,8 @@ export class Song {
 									note = newNotes[noteCount++];
 									note.start = curPart;
 									note.end = curPart + shape.length;
+									note.pins[0].interval = 0;
+									note.pins[0].time = 0;
 									note.pins[0].size = shape.initialSize;
 								}
 								
@@ -3649,11 +3940,12 @@ export class Song {
 									note.continuesLastPattern = false;
 								}
 								
-								curPart = validateRange(0, this.beatsPerBar * Config.partsPerBeat, note.end);
+								curPart = validateRange(0, baseMaxParts, note.end);
 							}
 						}
 						newNotes.length = noteCount;
 					}
+
 					
 					if (beforeThree) {
 						break;
@@ -3721,6 +4013,177 @@ export class Song {
 								pattern.instruments.push(inst);
 							}
 						}
+					}
+				}
+			} break;
+			case SongTagCode.extendedPatterns: {
+				let bitStringLengthLength: number = validateRange(1, 4, base64CharCodeToInt[compressed.charCodeAt(charIndex++)]);
+				let bitStringLength: number = 0;
+				while (bitStringLengthLength > 0) {
+					bitStringLength = bitStringLength << 6;
+					bitStringLength += base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
+					bitStringLengthLength--;
+				}
+				const bits: BitFieldReader = new BitFieldReader(compressed, charIndex, charIndex + bitStringLength);
+				charIndex += bitStringLength;
+				
+				const bitsPerNoteSize: number = Song.getNeededBits(Config.noteSizeMax);
+				const extVersion: number = bits.read(4);
+				const entryCount: number = bits.read(16);
+				for (let i = 0; i < entryCount; i++) {
+					const channelIndex: number = bits.read(8);
+					const patternIndex: number = bits.read(12);
+					const instCount: number = bits.read(extVersion >= 2 ? 7 : 4);
+					const instruments: number[] = [];
+					for (let j = 0; j < instCount; j++) {
+						instruments.push(bits.read(6));
+					}
+					const noteCount: number = bits.read(12);
+					const notes: Note[] = [];
+					for (let n = 0; n < noteCount; n++) {
+						const start: number = bits.read(12);
+						const end: number = bits.read(12);
+						const continuesLastPattern: boolean = bits.read(1) == 1;
+						const pitchCount: number = bits.read(4);
+						const pitches: number[] = [];
+						for (let p = 0; p < pitchCount; p++) {
+							pitches.push(bits.read(8));
+						}
+						const pinCount: number = bits.read(10);
+						const pins: NotePin[] = [];
+						for (let k = 0; k < pinCount; k++) {
+							const interval: number = bits.read(9) - 256;
+							const time: number = bits.read(12);
+							const size: number = bits.read(bitsPerNoteSize);
+							pins.push(makeNotePin(interval, time, size));
+						}
+						const note: Note = new Note(pitches[0] ?? 0, start, end, pins[0]?.size ?? 3);
+						note.pitches = pitches;
+						note.pins = pins;
+						note.continuesLastPattern = continuesLastPattern;
+						notes.push(note);
+					}
+					if (channelIndex < this.channels.length && patternIndex < this.patternsPerChannel) {
+						const pattern: Pattern = this.channels[channelIndex].patterns[patternIndex];
+						pattern.notes.length = 0;
+						for (const n of notes) {
+							pattern.notes.push(n);
+						}
+						if (instruments.length > 0) {
+							const maxInst: number = this.channels[channelIndex].instruments.length - 1;
+							pattern.instruments.length = 0;
+							for (const inst of instruments) {
+								pattern.instruments.push(validateRange(0, maxInst, inst));
+							}
+						}
+					}
+				}
+			} break;
+			case SongTagCode.sustainPedal: {
+				let bitStringLengthLength: number = validateRange(1, 4, base64CharCodeToInt[compressed.charCodeAt(charIndex++)]);
+				let bitStringLength: number = 0;
+				while (bitStringLengthLength > 0) {
+					bitStringLength = bitStringLength << 6;
+					bitStringLength += base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
+					bitStringLengthLength--;
+				}
+				const bits: BitFieldReader = new BitFieldReader(compressed, charIndex, charIndex + bitStringLength);
+				charIndex += bitStringLength;
+
+				const countOrSentinel: number = bits.read(8);
+				if (countOrSentinel === 0) {
+					const count: number = bits.read(16);
+					for (let i = 0; i < count; i++) {
+						const channelIndex: number = bits.read(8);
+						const patternIndex: number = bits.read(12);
+						const markerCount: number = bits.read(12);
+						const markers: PedalMarker[] = [];
+						for (let m = 0; m < markerCount; m++) {
+							const step32: number = bits.read(10);
+							const pitch: number = bits.read(8);
+							markers.push({step32, pitch});
+						}
+						markers.sort((a, b) => a.step32 - b.step32);
+						if (channelIndex < this.channels.length && patternIndex < this.patternsPerChannel) {
+							this.channels[channelIndex].patterns[patternIndex].pedalMarkers = markers;
+						}
+					}
+				} else {
+					const count: number = countOrSentinel;
+					for (let i = 0; i < count; i++) {
+						const channelIndex: number = bits.read(8);
+						const patternIndex: number = bits.read(8);
+						const markerCount: number = bits.read(8);
+						const markers: PedalMarker[] = [];
+						for (let m = 0; m < markerCount; m++) {
+							const step32: number = bits.read(8);
+							const pitch: number = bits.read(8);
+							markers.push({step32, pitch});
+						}
+						markers.sort((a, b) => a.step32 - b.step32);
+						if (channelIndex < this.channels.length && patternIndex < this.patternsPerChannel) {
+							this.channels[channelIndex].patterns[patternIndex].pedalMarkers = markers;
+						}
+					}
+				}
+			} break;
+			case SongTagCode.timeSignaturesRLE: {
+				let bitStringLengthLength: number = validateRange(1, 4, base64CharCodeToInt[compressed.charCodeAt(charIndex++)]);
+				let bitStringLength: number = 0;
+				while (bitStringLengthLength > 0) {
+					bitStringLength = bitStringLength << 6;
+					bitStringLength += base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
+					bitStringLengthLength--;
+				}
+				const bits: BitFieldReader = new BitFieldReader(compressed, charIndex, charIndex + bitStringLength);
+				charIndex += bitStringLength;
+
+				const runCount: number = bits.read(12);
+				this.barBeats = [];
+				for (let i = 0; i < runCount; i++) {
+					const val: number = bits.read(5);
+					const len: number = bits.read(12);
+					for (let j = 0; j < len && this.barBeats.length < Config.barCountMax; j++) {
+						this.barBeats.push(val);
+					}
+				}
+			} break;
+			case SongTagCode.timeSignatures: {
+				let bitStringLengthLength: number = validateRange(1, 4, base64CharCodeToInt[compressed.charCodeAt(charIndex++)]);
+				let bitStringLength: number = 0;
+				while (bitStringLengthLength > 0) {
+					bitStringLength = bitStringLength << 6;
+					bitStringLength += base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
+					bitStringLengthLength--;
+				}
+				const bits: BitFieldReader = new BitFieldReader(compressed, charIndex, charIndex + bitStringLength);
+				charIndex += bitStringLength;
+
+				const count: number = bits.read(8);
+				this.barBeats = [];
+				for (let i = 0; i < count; i++) {
+					this.barBeats.push(bits.read(8));
+				}
+			} break;
+			case SongTagCode.barTemposRLE: {
+				let bitStringLengthLength: number = validateRange(1, 4, base64CharCodeToInt[compressed.charCodeAt(charIndex++)]);
+				let bitStringLength: number = 0;
+				while (bitStringLengthLength > 0) {
+					bitStringLength = bitStringLength << 6;
+					bitStringLength += base64CharCodeToInt[compressed.charCodeAt(charIndex++)];
+					bitStringLengthLength--;
+				}
+				const bits: BitFieldReader = new BitFieldReader(compressed, charIndex, charIndex + bitStringLength);
+				charIndex += bitStringLength;
+
+				const runCount: number = bits.read(12);
+				this.barTempos = [];
+				for (let i = 0; i < runCount; i++) {
+					const val: number = bits.read(9);
+					const clampedVal: number = val > 0 ? Math.max(Config.tempoMin, Math.min(Config.tempoMax, val)) : 0;
+					const len: number = bits.read(12);
+					for (let j = 0; j < len && this.barTempos.length < Config.barCountMax; j++) {
+						this.barTempos.push(clampedVal);
 					}
 				}
 			} break;
@@ -3860,7 +4323,10 @@ export class Song {
 			this.barBeats = jsonObject["barBeats"].map((x: any) => Math.max(Config.beatsPerBarMin, Math.min(Config.beatsPerBarMax, x | 0)));
 		}
 		if (jsonObject["barTempos"] != undefined && Array.isArray(jsonObject["barTempos"])) {
-			this.barTempos = jsonObject["barTempos"].map((x: any) => Math.max(Config.tempoMin, Math.min(Config.tempoMax, x | 0)));
+			this.barTempos = jsonObject["barTempos"].map((x: any) => {
+				const v = x | 0;
+				return v > 0 ? Math.max(Config.tempoMin, Math.min(Config.tempoMax, v)) : 0;
+			});
 		}
 		
 		let importedPartsPerBeat: number = 4;
@@ -5217,6 +5683,7 @@ export class Synth {
 	public liveInputModulation: number = 0.0;
 	public loopRepeatCount: number = -1;
 	public volume: number = 1.0;
+	public playbackSpeed: number = 1.0;
 	public enableMetronome: boolean = false;
 	public countInMetronome: boolean = false;
 	
@@ -5337,7 +5804,8 @@ export class Synth {
 			this.playheadInternal = Math.max(0, Math.min(this.song.barCount, value));
 			let remainder: number = this.playheadInternal;
 			this.bar = Math.floor(remainder);
-			remainder = this.song.beatsPerBar * (remainder - this.bar);
+			const beatsThisBar: number = this.song.getBeatsPerBar(this.bar);
+			remainder = beatsThisBar * (remainder - this.bar);
 			this.beat = Math.floor(remainder);
 			remainder = Config.partsPerBeat * (remainder - this.beat);
 			this.part = Math.floor(remainder);
@@ -5349,9 +5817,10 @@ export class Synth {
 		}
 	}
 	
-	public getSamplesPerBar(): number {
+	public getSamplesPerBar(bar?: number): number {
 		if (this.song == null) throw new Error();
-		return this.getSamplesPerTick() * Config.ticksPerPart * Config.partsPerBeat * this.song.beatsPerBar;
+		const b: number = (bar !== undefined) ? bar : this.bar;
+		return this.getSamplesPerTick() * Config.ticksPerPart * Config.partsPerBeat * this.song.getBeatsPerBar(b);
 	}
 	
 	public getTicksIntoBar(): number {
@@ -5556,7 +6025,7 @@ export class Synth {
 
 			const samplesPerTick: number = this.getSamplesPerTick();
 			const startPlayhead: number = (this.song && this.isPlayingSong)
-				? (((this.tick + 1.0 - (this.tickSampleCountdown <= 0 ? samplesPerTick : this.tickSampleCountdown) / (samplesPerTick > 0 ? samplesPerTick : 1)) / 2.0 + this.part) / Config.partsPerBeat + this.beat) / this.song.beatsPerBar + this.bar
+				? (((this.tick + 1.0 - (this.tickSampleCountdown <= 0 ? samplesPerTick : this.tickSampleCountdown) / (samplesPerTick > 0 ? samplesPerTick : 1)) / 2.0 + this.part) / Config.partsPerBeat + this.beat) / this.song.getBeatsPerBar(this.bar) + this.bar
 				: this.playheadInternal;
 
 			if (this.lastAudioProcessTime > 0.0) {
@@ -5637,7 +6106,7 @@ export class Synth {
 			this.isAtStartOfTick = true;
 		}
 		if (playSong) {
-			if (this.beat >= song.beatsPerBar) {
+			if (this.beat >= song.getBeatsPerBar(this.bar)) {
 				this.beat = 0;
 				this.part = 0;
 				this.tick = 0;
@@ -5700,7 +6169,8 @@ export class Synth {
 			if (this.enableMetronome || this.countInMetronome) {
 				if (this.part == 0) {
 					if (!this.startedMetronome) {
-						const midBeat: boolean = (song.beatsPerBar > 4 && (song.beatsPerBar % 2 == 0) && this.beat == song.beatsPerBar / 2);
+						const curBeats: number = song.getBeatsPerBar(this.bar);
+						const midBeat: boolean = (curBeats > 4 && (curBeats % 2 == 0) && this.beat == curBeats / 2);
 						const periods:   number = (this.beat == 0) ? 8 : midBeat ? 6 : 4;
 						const hz:        number = (this.beat == 0) ? 1600 : midBeat ? 1200 : 800;
 						const amplitude: number = (this.beat == 0) ? 0.06 : midBeat ? 0.05 : 0.04;
@@ -5780,7 +6250,7 @@ export class Synth {
 						
 						if (playSong) {
 							this.beat++;
-							if (this.beat == song.beatsPerBar) {
+							if (this.beat >= song.getBeatsPerBar(this.bar)) {
 								// bar changed, reset for next bar:
 								this.beat = 0;
 								
@@ -5812,7 +6282,7 @@ export class Synth {
 		this.limit = limit;
 		
 		if (playSong && !this.countInMetronome) {
-			this.playheadInternal = (((this.tick + 1.0 - this.tickSampleCountdown / samplesPerTick) / 2.0 + this.part) / Config.partsPerBeat + this.beat) / song.beatsPerBar + this.bar;
+			this.playheadInternal = (((this.tick + 1.0 - this.tickSampleCountdown / samplesPerTick) / 2.0 + this.part) / Config.partsPerBeat + this.beat) / song.getBeatsPerBar(this.bar) + this.bar;
 		}
 		
 		/*
@@ -6075,6 +6545,20 @@ export class Synth {
 				const n: Note = pattern.notes[i];
 				if (n.start <= currentPart && n.end > currentPart) {
 					activeNotes.push(n);
+				} else if (pattern.isNoteSustainedAt(n, currentPart)) {
+					let superseded: boolean = false;
+					for (let j: number = 0; j < pattern.notes.length; j++) {
+						const later: Note = pattern.notes[j];
+						if (later.start > n.start && later.start <= currentPart) {
+							if (later.pitches.some(p => n.pitches.indexOf(p) != -1)) {
+								superseded = true;
+								break;
+							}
+						}
+					}
+					if (!superseded) {
+						activeNotes.push(n);
+					}
 				}
 			}
 		}
@@ -6105,7 +6589,7 @@ export class Synth {
 			
 			if (activeNotes.length > 0 && (!song.patternInstruments || (pattern!.instruments.indexOf(instrumentIndex) != -1))) {
 				const instrument: Instrument = channel.instruments[instrumentIndex];
-				const partsPerBar: number = Config.partsPerBeat * song.beatsPerBar;
+				const partsPerBar: number = Config.partsPerBeat * song.getBeatsPerBar(this.bar);
 				const transition: Transition = instrument.getTransition();
 				const chord: Chord = instrument.getChord();
 				
@@ -6136,9 +6620,10 @@ export class Synth {
 					if (note.start == 0) {
 						let prevPattern: Pattern | null = (this.prevBar == null) ? null : song.getPattern(channelIndex, this.prevBar);
 						if (prevPattern != null) {
+							const prevPartsPerBar: number = Config.partsPerBeat * song.getBeatsPerBar(this.prevBar!);
 							for (let i = 0; i < prevPattern.notes.length; i++) {
 								const lastNote = prevPattern.notes[i];
-								if (lastNote.end == partsPerBar) {
+								if (lastNote.end == prevPartsPerBar) {
 									const patternForcesContinueAtStart: boolean = note.continuesLastPattern && Synth.adjacentNotesHaveMatchingPitches(lastNote, note);
 									const chordOfCompatibleInstrument: Chord | null = this.adjacentPatternHasCompatibleInstrumentTransition(song, channel, pattern!, prevPattern, instrumentIndex, transition, chord, note, lastNote, patternForcesContinueAtStart);
 									if (chordOfCompatibleInstrument != null) {
@@ -6234,7 +6719,7 @@ export class Synth {
 							
 							let noteEndPart: number = noteForThisTone.end;
 							if ((transition.isSeamless || forceContinueAtStart) && nextNoteForThisTone != null) {
-								noteEndPart = Math.min(Config.partsPerBeat * this.song!.beatsPerBar, noteEndPart + strumOffsetParts);
+								noteEndPart = Math.min(Config.partsPerBeat * this.song!.getBeatsPerBar(this.bar), noteEndPart + strumOffsetParts);
 							}
 							if ((!transition.continues && !forceContinueAtStart) || prevNoteForThisTone == null) {
 								strumOffsetParts += chord.strumParts;
@@ -6857,7 +7342,12 @@ export class Synth {
 				const isDrum: boolean = isNoiseChannel || instrument.soundfontIsDrum;
 				const midiPitch: number = isDrum ? Math.max(0, Math.min(127, (tone.pitches[0] + 36))) : Math.max(0, Math.min(127, Math.round(startPitch)));
 				
-				let sfPreset: SoundFontPreset | null = SoundFontRegistry.getPreset(instrument.soundfontBank, instrument.soundfontProgram, isDrum);
+				let sfPreset: SoundFontPreset | null = SoundFontRegistry.getPreset(
+					instrument.soundfontBank,
+					instrument.soundfontProgram,
+					isDrum,
+					instrument.soundfontName || undefined,
+				);
 				if (sfPreset == null && instrument.soundfontName) {
 					sfPreset = SoundFontRegistry.getPresetByName(instrument.soundfontName);
 				}
@@ -6871,8 +7361,8 @@ export class Synth {
 						tone.soundfontLoopMode = resolved.sampleModes;
 						
 						const sampleRate = resolved.sample.sampleRate || 44100;
-						const rootKey = isDrum ? (resolved.sample.originalPitch ?? midiPitch) : resolved.rootKey;
-						const pitchOffsetCents = isDrum ? 0 : (startPitch - rootKey) * 100 + resolved.fineTune;
+						const targetPitch = isDrum ? (tone.pitches[0] + 36 + intervalStart) : startPitch;
+						const pitchOffsetCents = (targetPitch - resolved.rootKey) * resolved.scaleTuning + resolved.fineTune;
 						const pitchRatio = Math.pow(2.0, pitchOffsetCents / 1200.0);
 						tone.soundfontSampleDelta = (sampleRate / this.samplesPerSecond) * pitchRatio;
 						tone.soundfontSampleDeltaScale = basePhaseDeltaScale;
@@ -8654,7 +9144,8 @@ export class Synth {
 	
 	private getSamplesPerTick(): number {
 		if (this.song == null) return 0;
-		const beatsPerMinute: number = this.song.getTempoForBar(this.bar);
+		const speedMultiplier: number = Math.max(0.1, Math.min(4.0, this.playbackSpeed));
+		const beatsPerMinute: number = this.song.getTempoForBar(this.bar) * speedMultiplier;
 		const beatsPerSecond: number = beatsPerMinute / 60.0;
 		const partsPerSecond: number = Config.partsPerBeat * beatsPerSecond;
 		const ticksPerSecond: number = Config.ticksPerPart * partsPerSecond;

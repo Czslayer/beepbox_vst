@@ -8,7 +8,7 @@ import {SongDocument} from "./SongDocument.js";
 import {HTML, SVG} from "imperative-html/dist/esm/elements-strict.js";
 import {EasyPointers, Point2d} from "./EasyPointers.js";
 import {ChangeSequence, UndoableChange} from "./Change.js";
-import {ChangeChannelBar, ChangeDragSelectedNotes, ChangeEnsurePatternExists, ChangeNoteTruncate, ChangeNoteAdded, ChangePatternSelection, ChangePinTime, ChangeSizeBend, ChangePitchBend, ChangePitchAdded} from "./changes.js";
+import {ChangeChannelBar, ChangeDragSelectedNotes, ChangeEnsurePatternExists, ChangeNoteTruncate, ChangeNoteAdded, ChangePatternSelection, ChangePinTime, ChangeSizeBend, ChangePitchBend, ChangePitchAdded, ChangeTogglePedalMarker} from "./changes.js";
 
 function makeEmptyReplacementElement<T extends Node>(node: T): T {
 	const clone: T = <T> node.cloneNode(false);
@@ -84,6 +84,7 @@ export class PatternEditor {
 	private _dragSize: number = 0;
 	private _dragVisible: boolean = false;
 	private _dragChange: UndoableChange | null = null;
+	private _pHeld: boolean = false;
 	private _changePatternSelection: UndoableChange | null = null;
 	private _lastChangeWasPatternSelection: boolean = false;
 	private _cursor: PatternCursor = new PatternCursor();
@@ -134,14 +135,23 @@ export class PatternEditor {
 				if (event.key == "o" || event.key == "O" || event.code == "KeyO") {
 					this._oHeld = true;
 				}
+				if (event.key == "p" || event.key == "P" || event.code == "KeyP") {
+					this._pHeld = true;
+					this._updatePreview();
+				}
 			});
 			window.addEventListener("keyup", (event: KeyboardEvent) => {
 				if (event.key == "o" || event.key == "O" || event.code == "KeyO") {
 					this._oHeld = false;
 				}
+				if (event.key == "p" || event.key == "P" || event.code == "KeyP") {
+					this._pHeld = false;
+					this._updatePreview();
+				}
 			});
 			window.addEventListener("blur", () => {
 				this._oHeld = false;
+				this._pHeld = false;
 			});
 		} else {
 			this._svgPlayhead.style.display = "none";
@@ -149,6 +159,19 @@ export class PatternEditor {
 		}
 		
 		this.resetCopiedPins();
+	}
+	
+	private _getBeatsPerBar(): number {
+		return this._doc.song.getBeatsPerBar(this._doc.bar + this._barOffset);
+	}
+	
+	public getHoveredStep32AndPitch(): {step32: number, pitch: number} | null {
+		if (this._mouseX < 0 || this._mouseX > this._editorWidth || this._mouseY < 0 || this._mouseY > this._editorHeight || this._pitchHeight <= 0) return null;
+		const partsPer32nd: number = 3;
+		const step32: number = Math.max(0, Math.min(this._getBeatsPerBar() * 8 - 1, Math.floor(this._mouseX / (this._partWidth * partsPer32nd))));
+		const mousePitch: number = this._findMousePitch(this._mouseY);
+		const snappedPitch: number = this._snapToPitch(mousePitch, 0, this._getMaxPitch());
+		return {step32, pitch: snappedPitch};
 	}
 	
 	private _getMaxPitch(): number {
@@ -184,7 +207,7 @@ export class PatternEditor {
 		
 		if (this._mouseX < 0 || this._mouseX > this._editorWidth || this._mouseY < 0 || this._mouseY > this._editorHeight || this._pitchHeight <= 0) return;
 		
-		const partsPerPattern: number = this._doc.song.beatsPerBar * Config.partsPerBeat;
+		const partsPerPattern: number = this._getBeatsPerBar() * Config.partsPerBeat;
 		const minDivision: number = this._getMinDivision();
 		this._cursor.exactPart = this._mouseX / this._partWidth;
 		this._cursor.part =
@@ -193,6 +216,14 @@ export class PatternEditor {
 			/ minDivision) * minDivision;
 		
 		let mousePitch: number = this._findMousePitch(this._mouseY);
+		
+		if (this._doc.sustainPedalMarkingMode) {
+			this._cursor.pitch = this._snapToPitch(mousePitch, 0, this._getMaxPitch());
+			this._cursor.start = Math.floor(this._cursor.exactPart / 3) * 3;
+			this._cursor.end = this._cursor.start + 3;
+			this._cursor.valid = true;
+			return;
+		}
 		
 		if (this._pattern != null && !this._oHeld) {
 			const cursorPartForMatching: number = Math.max(0, Math.min(partsPerPattern - 1, this._cursor.exactPart));
@@ -300,25 +331,11 @@ export class PatternEditor {
 		} else {
 			this._cursor.pitch = this._snapToPitch(mousePitch, 0, this._getMaxPitch());
 			const defaultLength: number = this._copiedPins[this._copiedPins.length-1].time;
-			const fullBeats: number = Math.floor(this._cursor.part / Config.partsPerBeat);
-			const maxDivision: number = this._getMaxDivision();
-			const modMouse: number = this._cursor.part % Config.partsPerBeat;
-			if (defaultLength == 1) {
-				this._cursor.start = this._cursor.part;
-			} else if (defaultLength > Config.partsPerBeat) {
-				this._cursor.start = fullBeats * Config.partsPerBeat;
-			} else if (defaultLength == Config.partsPerBeat) {
-				this._cursor.start = fullBeats * Config.partsPerBeat;
-				if (maxDivision < Config.partsPerBeat && modMouse > maxDivision) {
-					this._cursor.start += Math.floor(modMouse / maxDivision) * maxDivision;
+			this._cursor.start = this._cursor.part;
+			if (this._cursor.prevNote != null && this._cursor.exactPart >= this._cursor.prevNote.end - 0.01) {
+				if (this._cursor.start < this._cursor.prevNote.end) {
+					this._cursor.start = this._cursor.prevNote.end;
 				}
-			} else {
-				this._cursor.start = fullBeats * Config.partsPerBeat;
-				let division = Config.partsPerBeat % defaultLength == 0 ? defaultLength : Math.min(defaultLength, maxDivision);
-				while (division < maxDivision && Config.partsPerBeat % division != 0) {
-					division++;
-				}
-				this._cursor.start += Math.floor(modMouse / division) * division;
 			}
 			this._cursor.end = Math.min(partsPerPattern, this._cursor.start + defaultLength);
 			if (this._cursor.start >= this._cursor.end) {
@@ -481,6 +498,20 @@ export class PatternEditor {
 		this._lastChangeWasPatternSelection = this._doc.lastChangeWas(this._changePatternSelection);
 		this._doc.setProspectiveChange(this._dragChange);
 		
+		const isPedalAction: boolean = this._doc.sustainPedalMarkingMode || (this._shiftHeld && this._pHeld);
+		if (isPedalAction) {
+			sequence.append(new ChangeEnsurePatternExists(this._doc, this._doc.channel, this._doc.bar + this._barOffset));
+			const pattern: Pattern | null = this._doc.getCurrentPattern(this._barOffset);
+			if (pattern != null) {
+				const partsPer32nd: number = 3;
+				const step32: number = Math.max(0, Math.min(this._getBeatsPerBar() * 8 - 1, Math.floor(this._mouseX / (this._partWidth * partsPer32nd))));
+				const mousePitch: number = this._findMousePitch(this._mouseY);
+				const snappedPitch: number = this._snapToPitch(mousePitch, 0, this._getMaxPitch());
+				sequence.append(new ChangeTogglePedalMarker(this._doc, pattern, step32, snappedPitch));
+			}
+			return;
+		}
+		
 		if (this._cursorAtStartOfSelection()) {
 			this._draggingStartOfSelection = true;
 		} else if (this._cursorAtEndOfSelection()) {
@@ -492,7 +523,7 @@ export class PatternEditor {
 				if (this._cursor.curNote != null) {
 					sequence.append(new ChangePatternSelection(this._doc, this._cursor.curNote.start, this._cursor.curNote.end));
 				} else {
-					const start: number = Math.max(0, Math.min((this._doc.song.beatsPerBar - 1) * Config.partsPerBeat, Math.floor(this._cursor.exactPart / Config.partsPerBeat) * Config.partsPerBeat));
+					const start: number = Math.max(0, Math.min((this._getBeatsPerBar() - 1) * Config.partsPerBeat, Math.floor(this._cursor.exactPart / Config.partsPerBeat) * Config.partsPerBeat));
 					const end: number = start + Config.partsPerBeat;
 					sequence.append(new ChangePatternSelection(this._doc, start, end));
 				}
@@ -549,6 +580,12 @@ export class PatternEditor {
 		
 		if (this._doc.prefs.enableNotePreview) this._doc.synth.maintainLiveInput();
 		
+		const isPedalAction: boolean = this._doc.sustainPedalMarkingMode || (this._shiftHeld && this._pHeld);
+		if (isPedalAction) {
+			this._updatePreview();
+			return;
+		}
+		
 		// HACK: Undoable pattern changes rely on persistent instance
 		// references. Loading song from hash via undo/redo breaks that,
 		// so changes are no longer undoable and the cursor status may be
@@ -573,10 +610,10 @@ export class PatternEditor {
 			const minDivision: number = this._getMinDivision();
 			const currentPart: number = this._snapToMinDivision(this._mouseX / this._partWidth);
 			if (this._draggingStartOfSelection) {
-				sequence.append(new ChangePatternSelection(this._doc, Math.max(0, Math.min(this._doc.song.beatsPerBar * Config.partsPerBeat, currentPart)), this._doc.selection.patternSelectionEnd));
+				sequence.append(new ChangePatternSelection(this._doc, Math.max(0, Math.min(this._getBeatsPerBar() * Config.partsPerBeat, currentPart)), this._doc.selection.patternSelectionEnd));
 				this._updateSelection();
 			} else if (this._draggingEndOfSelection) {
-				sequence.append(new ChangePatternSelection(this._doc, this._doc.selection.patternSelectionStart, Math.max(0, Math.min(this._doc.song.beatsPerBar * Config.partsPerBeat, currentPart))));
+				sequence.append(new ChangePatternSelection(this._doc, this._doc.selection.patternSelectionStart, Math.max(0, Math.min(this._getBeatsPerBar() * Config.partsPerBeat, currentPart))));
 				this._updateSelection();
 			} else if (this._draggingSelectionContents) {
 				const pattern: Pattern | null = this._doc.getCurrentPattern(this._barOffset);
@@ -596,7 +633,7 @@ export class PatternEditor {
 			} else if (this._shiftHeld) {
 				
 				if (this._mouseDragging) {
-					let start: number = Math.max(0, Math.min((this._doc.song.beatsPerBar - 1) * Config.partsPerBeat, Math.floor(this._cursor.exactPart / Config.partsPerBeat) * Config.partsPerBeat));
+					let start: number = Math.max(0, Math.min((this._getBeatsPerBar() - 1) * Config.partsPerBeat, Math.floor(this._cursor.exactPart / Config.partsPerBeat) * Config.partsPerBeat));
 					let end: number = start + Config.partsPerBeat;
 					if (this._cursor.curNote != null) {
 						start = Math.max(start, this._cursor.curNote.start);
@@ -617,7 +654,7 @@ export class PatternEditor {
 								}
 							}
 						}
-						for (let beat: number = 0; beat <= this._doc.song.beatsPerBar; beat++) {
+						for (let beat: number = 0; beat <= this._getBeatsPerBar(); beat++) {
 							const part: number = beat * Config.partsPerBeat;
 							if (start <= part && part <= currentPart) {
 								start = part;
@@ -626,7 +663,7 @@ export class PatternEditor {
 					}
 					
 					if (currentPart > end) {
-						end = Config.partsPerBeat * this._doc.song.beatsPerBar;
+						end = Config.partsPerBeat * this._getBeatsPerBar();
 						const pattern: Pattern | null = this._doc.getCurrentPattern(this._barOffset);
 						if (pattern != null) {
 							for (let i: number = 0; i < pattern.notes.length; i++) {
@@ -640,7 +677,7 @@ export class PatternEditor {
 								}
 							}
 						}
-						for (let beat: number = 0; beat <= this._doc.song.beatsPerBar; beat++) {
+						for (let beat: number = 0; beat <= this._getBeatsPerBar(); beat++) {
 							const part: number = beat * Config.partsPerBeat;
 							if (currentPart < part && part < end) {
 								end = part;
@@ -667,7 +704,7 @@ export class PatternEditor {
 					}
 					
 					let defaultLength: number = minDivision;
-					for (let i: number = minDivision; i <= this._doc.song.beatsPerBar * Config.partsPerBeat; i += minDivision) {
+					for (let i: number = minDivision; i <= this._getBeatsPerBar() * Config.partsPerBeat; i += minDivision) {
 						if (minDivision == 1) {
 							if (i < 5) {
 								// Allow small lengths.
@@ -721,7 +758,7 @@ export class PatternEditor {
 					}
 					const continuesLastPattern: boolean = (start < 0);
 					if (start < 0) start = 0;
-					if (end > this._doc.song.beatsPerBar * Config.partsPerBeat) end = this._doc.song.beatsPerBar * Config.partsPerBeat;
+					if (end > this._getBeatsPerBar() * Config.partsPerBeat) end = this._getBeatsPerBar() * Config.partsPerBeat;
 					
 					if (start < end) {
 						sequence.append(new ChangeEnsurePatternExists(this._doc, this._doc.channel, this._doc.bar));
@@ -755,7 +792,7 @@ export class PatternEditor {
 					let shiftedTime: number = Math.round((this._cursor.curNote.start + shiftedPin.time + shift) / minDivision) * minDivision;
 					const continuesLastPattern: boolean = (shiftedTime < 0.0);
 					if (shiftedTime < 0) shiftedTime = 0;
-					if (shiftedTime > this._doc.song.beatsPerBar * Config.partsPerBeat) shiftedTime = this._doc.song.beatsPerBar * Config.partsPerBeat;
+					if (shiftedTime > this._getBeatsPerBar() * Config.partsPerBeat) shiftedTime = this._getBeatsPerBar() * Config.partsPerBeat;
 					
 					if (this._pattern == null) throw new Error();
 					
@@ -833,7 +870,7 @@ export class PatternEditor {
 						bendEnd   = currentPart;
 					}
 					if (bendEnd < 0) bendEnd = 0;
-					if (bendEnd > this._doc.song.beatsPerBar * Config.partsPerBeat) bendEnd = this._doc.song.beatsPerBar * Config.partsPerBeat;
+					if (bendEnd > this._getBeatsPerBar() * Config.partsPerBeat) bendEnd = this._getBeatsPerBar() * Config.partsPerBeat;
 					if (!this._oHeld) {
 						if (bendEnd > this._cursor.curNote.end) {
 							sequence.append(new ChangeNoteTruncate(this._doc, this._pattern, this._cursor.curNote.start, bendEnd, this._cursor.curNote));
@@ -874,6 +911,17 @@ export class PatternEditor {
 		if (!this._cursor.valid) return;
 		
 		const continuousState: boolean = this._doc.lastChangeWas(this._dragChange);
+		const isPedalAction: boolean = this._doc.sustainPedalMarkingMode || (this._shiftHeld && this._pHeld);
+		if (isPedalAction) {
+			if (continuousState && this._dragChange != null && !this._dragChange.isNoop()) {
+				this._doc.record(this._dragChange);
+			}
+			this._dragChange = null;
+			this._mouseDragging = false;
+			this._updateCursorStatus();
+			this._updatePreview();
+			return;
+		}
 		if (continuousState && this._dragChange != null) {
 			
 			if (this._draggingSelectionContents) {
@@ -997,24 +1045,49 @@ export class PatternEditor {
 			} else {
 				this._svgPreview.setAttribute("display", "");
 				
-				if (this._cursorAtStartOfSelection()) {
+				if (this._doc.sustainPedalMarkingMode) {
+					const partsPer32nd: number = 3;
+					const step32: number = Math.max(0, Math.min(this._getBeatsPerBar() * 8 - 1, Math.floor(this._mouseX / (this._partWidth * partsPer32nd))));
+					const cursorX: number = this._partWidth * (step32 * partsPer32nd);
+					const cursorW: number = this._partWidth * partsPer32nd;
+					const cursorY: number = this._pitchToPixelHeight(this._cursor.pitch - this._octaveOffset) - this._pitchHeight / 2;
+					const cursorH: number = this._pitchHeight;
+
+					const left: string = prettyNumber(cursorX + 0.5);
+					const right: string = prettyNumber(cursorX + cursorW - 0.5);
+					const top: string = prettyNumber(cursorY + 0.5);
+					const bottom: string = prettyNumber(cursorY + cursorH - 0.5);
+
+					this._svgPreview.setAttribute("d", "M " + left + " " + top + " L " + right + " " + top + " L " + right + " " + bottom + " L " + left + " " + bottom + " Z");
+					this._svgPreview.setAttribute("stroke", "#FFFFFF");
+					this._svgPreview.setAttribute("stroke-width", "1.5");
+					this._svgPreview.setAttribute("fill", "none");
+				} else if (this._cursorAtStartOfSelection()) {
+					this._svgPreview.setAttribute("stroke", ColorConfig.hoverPreview);
+					this._svgPreview.setAttribute("stroke-width", "2");
 					const center: number = this._partWidth * this._doc.selection.patternSelectionStart;
 					const left: string = prettyNumber(center - 4);
 					const right: string = prettyNumber(center + 4);
 					const bottom: number = this._pitchToPixelHeight(-0.5);
 					this._svgPreview.setAttribute("d", "M " + left + " 0 L " + left + " " + bottom + " L " + right + " " + bottom + " L " + right + " 0 z");
 				} else if (this._cursorAtEndOfSelection()) {
+					this._svgPreview.setAttribute("stroke", ColorConfig.hoverPreview);
+					this._svgPreview.setAttribute("stroke-width", "2");
 					const center: number = this._partWidth * this._doc.selection.patternSelectionEnd;
 					const left: string = prettyNumber(center - 4);
 					const right: string = prettyNumber(center + 4);
 					const bottom: number = this._pitchToPixelHeight(-0.5);
 					this._svgPreview.setAttribute("d", "M " + left + " 0 L " + left + " " + bottom + " L " + right + " " + bottom + " L " + right + " 0 z");
 				} else if (this._cursorIsInSelection()) {
+					this._svgPreview.setAttribute("stroke", ColorConfig.hoverPreview);
+					this._svgPreview.setAttribute("stroke-width", "2");
 					const left: string = prettyNumber(this._partWidth * this._doc.selection.patternSelectionStart - 2);
 					const right: string = prettyNumber(this._partWidth * this._doc.selection.patternSelectionEnd + 2);
 					const bottom: number = this._pitchToPixelHeight(-0.5);
 					this._svgPreview.setAttribute("d", "M " + left + " 0 L " + left + " " + bottom + " L " + right + " " + bottom + " L " + right + " 0 z");
 				} else {
+					this._svgPreview.setAttribute("stroke", ColorConfig.hoverPreview);
+					this._svgPreview.setAttribute("stroke-width", "2");
 					this._drawNote(this._svgPreview, this._cursor.pitch, this._cursor.start, this._cursor.pins, this._pitchHeight / 2 + 1, true, this._octaveOffset);
 				}
 			}
@@ -1039,9 +1112,10 @@ export class PatternEditor {
 		}
 		this._pattern = nextPattern;
 		
+		const beatsPerBar: number = this._getBeatsPerBar();
 		this._editorWidth = this.container.clientWidth;
 		this._editorHeight = this.container.clientHeight;
-		this._partWidth = this._editorWidth / (this._doc.song.beatsPerBar * Config.partsPerBeat);
+		this._partWidth = this._editorWidth / (beatsPerBar * Config.partsPerBeat);
 		this._pitchCount = this._doc.song.getChannelIsNoise(this._doc.channel) ? Config.drumCount : this._doc.getVisiblePitchCount();
 		this._pitchHeight = this._editorHeight / this._pitchCount;
 		this._octaveOffset = this._doc.getBaseVisibleOctave(this._doc.channel) * Config.pitchesPerOctave;
@@ -1068,7 +1142,7 @@ export class PatternEditor {
 			this._selectionRect.setAttribute("height", "" + this._editorHeight);
 		}
 		
-		const beatWidth = this._editorWidth / this._doc.song.beatsPerBar;
+		const beatWidth = this._editorWidth / beatsPerBar;
 		if (this._renderedBeatWidth != beatWidth || this._renderedPitchHeight != this._pitchHeight) {
 			this._renderedBeatWidth = beatWidth;
 			this._renderedPitchHeight = this._pitchHeight;
@@ -1266,6 +1340,134 @@ export class PatternEditor {
 				}
 			}
 		}
+		
+		if (this._pattern != null && this._pattern.pedalMarkers != null && this._pattern.pedalMarkers.length > 0) {
+			const partsPer32nd: number = 3;
+			const totalSteps: number = this._getBeatsPerBar() * 8;
+			
+			// Draw individual 32nd-note pedal marker boxes on pitch grid
+			for (let i = 0; i < this._pattern.pedalMarkers.length; i++) {
+				const marker = this._pattern.pedalMarkers[i];
+				const xStart = this._partWidth * (marker.step32 * partsPer32nd);
+				const pitchY = this._pitchToPixelHeight(marker.pitch - this._octaveOffset) - this._pitchHeight / 2;
+				
+				const markerBox = SVG.rect({
+					x: prettyNumber(xStart + 0.5),
+					y: prettyNumber(pitchY + 0.5),
+					width: prettyNumber(this._partWidth * partsPer32nd - 1),
+					height: prettyNumber(this._pitchHeight - 1),
+					fill: "rgba(255, 255, 255, 0.25)",
+					stroke: "#FFFFFF",
+					"stroke-width": "1.5",
+					"pointer-events": "none"
+				});
+				this._svgNoteContainer.appendChild(markerBox);
+
+				const isPedalOn = (i % 2 === 0);
+				const markLabel = SVG.text({
+					x: prettyNumber(xStart + (this._partWidth * partsPer32nd) / 2),
+					y: prettyNumber(pitchY + this._pitchHeight / 2 + 1),
+					fill: "#FFFFFF",
+					"font-size": "8",
+					"font-weight": "bold",
+					"text-anchor": "middle",
+					"dominant-baseline": "central",
+					"pointer-events": "none"
+				});
+				markLabel.textContent = isPedalOn ? "▼" : "▲";
+				this._svgNoteContainer.appendChild(markLabel);
+			}
+
+			// Draw sustained bottom brackets and highlights between ON and OFF markers
+			for (let i = 0; i < this._pattern.pedalMarkers.length; i += 2) {
+				const startStep = this._pattern.pedalMarkers[i].step32;
+				const endStep = (i + 1 < this._pattern.pedalMarkers.length) ? this._pattern.pedalMarkers[i + 1].step32 : totalSteps;
+				const xStart = this._partWidth * (startStep * partsPer32nd);
+				const xEnd = this._partWidth * (endStep * partsPer32nd);
+				
+				const colHighlight = SVG.rect({
+					x: prettyNumber(xStart),
+					y: "0",
+					width: prettyNumber(xEnd - xStart),
+					height: prettyNumber(this._editorHeight),
+					fill: "rgba(82, 214, 252, 0.08)",
+					"pointer-events": "none"
+				});
+				this._svgNoteContainer.appendChild(colHighlight);
+
+				const yBottom = this._editorHeight - 3;
+				const tickH = 9;
+				const bracketPath = SVG.path({
+					d: "M " + prettyNumber(xStart) + " " + prettyNumber(yBottom - tickH) + 
+					   " L " + prettyNumber(xStart) + " " + prettyNumber(yBottom) + 
+					   " L " + prettyNumber(xEnd) + " " + prettyNumber(yBottom) + 
+					   " L " + prettyNumber(xEnd) + " " + prettyNumber(yBottom - tickH),
+					fill: "none",
+					stroke: "#52d6fc",
+					"stroke-width": "2",
+					"stroke-linejoin": "round",
+					"pointer-events": "none"
+				});
+				this._svgNoteContainer.appendChild(bracketPath);
+
+				const pedText = SVG.text({
+					x: prettyNumber(xStart + 3),
+					y: prettyNumber(yBottom - 11),
+					fill: "#52d6fc",
+					"font-size": "9",
+					"font-weight": "bold",
+					"font-style": "italic",
+					"pointer-events": "none"
+				});
+				pedText.textContent = "Ped.";
+				this._svgNoteContainer.appendChild(pedText);
+			}
+		}
+		
+		// Draw prominent Time Signature indicator badge in top-right of pattern editor
+		const currentBarIndex: number = this._doc.bar + this._barOffset;
+		const beatsThisBar: number = this._getBeatsPerBar();
+		const prevBarBeats: number = currentBarIndex > 0 ? this._doc.song.getBeatsPerBar(currentBarIndex - 1) : beatsThisBar;
+		const isTsChange: boolean = currentBarIndex > 0 && (beatsThisBar !== prevBarBeats);
+		
+		const badgeW: number = 120;
+		const badgeH: number = 20;
+		const badgeX: number = Math.max(4, this._editorWidth - badgeW - 6);
+		const badgeY: number = 6;
+		
+		const badgeGroup = SVG.g({
+			style: "cursor: pointer;",
+			transform: `translate(${prettyNumber(badgeX)}, ${badgeY})`
+		});
+		const badgeBg = SVG.rect({
+			x: 0,
+			y: 0,
+			width: badgeW,
+			height: badgeH,
+			rx: 4,
+			ry: 4,
+			fill: isTsChange ? "rgba(255, 170, 0, 0.35)" : "rgba(10, 20, 35, 0.75)",
+			stroke: isTsChange ? "#ffb400" : "#68a0dc",
+			"stroke-width": isTsChange ? "1.5" : "1",
+		});
+		const badgeText = SVG.text({
+			x: badgeW / 2,
+			y: badgeH / 2 + 1,
+			fill: isTsChange ? "#ffea75" : "#c0dbff",
+			"font-size": "10",
+			"font-weight": "bold",
+			"font-family": "sans-serif",
+			"text-anchor": "middle",
+			"dominant-baseline": "central",
+			"pointer-events": "none"
+		});
+		badgeText.textContent = `${isTsChange ? "⚡ " : ""}Bar ${currentBarIndex + 1}: ${beatsThisBar}/4 (${beatsThisBar}B)`;
+		badgeGroup.appendChild(badgeBg);
+		badgeGroup.appendChild(badgeText);
+		badgeGroup.addEventListener("click", () => {
+			this._doc.openPrompt("beatsPerBar");
+		});
+		this._svgNoteContainer.appendChild(badgeGroup);
 		
 		this._doc.currentPatternIsDirty = false;
 	}

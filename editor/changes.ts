@@ -1,7 +1,7 @@
 // Copyright (c) John Nesky and contributing authors, distributed under the MIT license, see accompanying the LICENSE.md file.
 
 import {Algorithm, Dictionary, FilterType, SustainType, InstrumentType, EffectType, AutomationTarget, Config, effectsIncludePanning, effectsIncludeDistortion} from "../synth/SynthConfig.js";
-import {NotePin, Note, makeNotePin, Pattern, FilterSettings, FilterControlPoint, SpectrumWave, HarmonicsWave, Instrument, Channel, Song, Synth} from "../synth/synth.js";
+import {NotePin, Note, makeNotePin, Pattern, PedalMarker, FilterSettings, FilterControlPoint, SpectrumWave, HarmonicsWave, Instrument, Channel, Song, Synth} from "../synth/synth.js";
 import {Preset, PresetCategory, EditorConfig} from "./EditorConfig.js";
 import {CustomPreset} from "./CustomPresetManager.js";
 import {Change, ChangeGroup, ChangeSequence, UndoableChange} from "./Change.js";
@@ -453,7 +453,7 @@ export class ChangeLoadChannelPreset extends Change {
 		super();
 		const channel: Channel = doc.song.channels[doc.channel];
 		const isNoise: boolean = doc.song.getChannelIsNoise(doc.channel);
-		const instDataArray: any[] = preset.instruments.slice(0, 4); // Max 4 simultaneous instruments per channel preset
+		const instDataArray: any[] = preset.instruments.slice(0, Config.layeredInstrumentCountMax);
 		
 		if (instDataArray.length === 0) return;
 
@@ -1088,6 +1088,51 @@ export class ChangeBarCount extends Change {
 	constructor(doc: SongDocument, newValue: number, atBeginning: boolean) {
 		super();
 		if (doc.song.barCount != newValue) {
+			const oldBarCount: number = doc.song.barCount;
+			if (doc.song.barBeats != null && doc.song.barBeats.length > 0) {
+				const expanded: number[] = [];
+				for (let b = 0; b < oldBarCount; b++) {
+					expanded.push(doc.song.getBeatsPerBar(b));
+				}
+				if (atBeginning) {
+					const fillBeats: number = expanded.length > 0 ? expanded[0] : doc.song.beatsPerBar;
+					while (expanded.length < newValue) {
+						expanded.unshift(fillBeats);
+					}
+					if (oldBarCount > newValue) {
+						expanded.splice(0, oldBarCount - newValue);
+					}
+				} else {
+					const fillBeats: number = expanded.length > 0 ? expanded[expanded.length - 1] : doc.song.beatsPerBar;
+					while (expanded.length < newValue) {
+						expanded.push(fillBeats);
+					}
+					expanded.length = newValue;
+				}
+				doc.song.barBeats = expanded;
+			}
+			if (doc.song.barTempos != null && doc.song.barTempos.length > 0) {
+				const expandedTempos: number[] = [];
+				for (let b = 0; b < oldBarCount; b++) {
+					expandedTempos.push(b < doc.song.barTempos.length ? (doc.song.barTempos[b] | 0) : 0);
+				}
+				if (atBeginning) {
+					const fillTempo: number = expandedTempos.length > 0 ? expandedTempos[0] : 0;
+					while (expandedTempos.length < newValue) {
+						expandedTempos.unshift(fillTempo);
+					}
+					if (oldBarCount > newValue) {
+						expandedTempos.splice(0, oldBarCount - newValue);
+					}
+				} else {
+					const fillTempo: number = expandedTempos.length > 0 ? expandedTempos[expandedTempos.length - 1] : 0;
+					while (expandedTempos.length < newValue) {
+						expandedTempos.push(fillTempo);
+					}
+					expandedTempos.length = newValue;
+				}
+				doc.song.barTempos = expandedTempos;
+			}
 			for (const channel of doc.song.channels) {
 				if (atBeginning) {
 					while (channel.bars.length < newValue) {
@@ -1127,9 +1172,35 @@ export class ChangeInsertBars extends Change {
 	constructor(doc: SongDocument, start: number, count: number) {
 		super();
 		
+		const oldBarCount: number = doc.song.barCount;
 		const newLength: number = Math.min(Config.barCountMax, doc.song.barCount + count);
 		count = newLength - doc.song.barCount;
 		if (count == 0) return;
+
+		if (doc.song.barBeats != null && doc.song.barBeats.length > 0) {
+			const expanded: number[] = [];
+			for (let b = 0; b < oldBarCount; b++) {
+				expanded.push(doc.song.getBeatsPerBar(b));
+			}
+			const insertBeats: number = start > 0 ? doc.song.getBeatsPerBar(start - 1) : doc.song.getBeatsPerBar(0);
+			const toInsert: number[] = [];
+			for (let i = 0; i < count; i++) toInsert.push(insertBeats);
+			expanded.splice(start, 0, ...toInsert);
+			expanded.length = newLength;
+			doc.song.barBeats = expanded;
+		}
+		if (doc.song.barTempos != null && doc.song.barTempos.length > 0) {
+			const expandedTempos: number[] = [];
+			for (let b = 0; b < oldBarCount; b++) {
+				expandedTempos.push(b < doc.song.barTempos.length ? (doc.song.barTempos[b] | 0) : 0);
+			}
+			const insertTempo: number = start > 0 ? expandedTempos[start - 1] : 0;
+			const toInsertTempos: number[] = [];
+			for (let i = 0; i < count; i++) toInsertTempos.push(insertTempo);
+			expandedTempos.splice(start, 0, ...toInsertTempos);
+			expandedTempos.length = newLength;
+			doc.song.barTempos = expandedTempos;
+		}
 		
 		for (const channel of doc.song.channels) {
 			while (channel.bars.length < newLength) {
@@ -1154,6 +1225,25 @@ export class ChangeInsertBars extends Change {
 export class ChangeDeleteBars extends Change {
 	constructor(doc: SongDocument, start: number, count: number) {
 		super();
+
+		if (doc.song.barBeats != null && doc.song.barBeats.length > 0) {
+			const expanded: number[] = [];
+			for (let b = 0; b < doc.song.barCount; b++) {
+				expanded.push(doc.song.getBeatsPerBar(b));
+			}
+			expanded.splice(start, count);
+			if (expanded.length == 0) expanded.push(doc.song.beatsPerBar);
+			doc.song.barBeats = expanded;
+		}
+		if (doc.song.barTempos != null && doc.song.barTempos.length > 0) {
+			const expandedTempos: number[] = [];
+			for (let b = 0; b < doc.song.barCount; b++) {
+				expandedTempos.push(b < doc.song.barTempos.length ? (doc.song.barTempos[b] | 0) : 0);
+			}
+			expandedTempos.splice(start, count);
+			if (expandedTempos.length == 0) expandedTempos.push(0);
+			doc.song.barTempos = expandedTempos;
+		}
 		
 		for (const channel of doc.song.channels) {
 			channel.bars.splice(start, count);
@@ -1897,11 +1987,14 @@ export class ChangePaste extends ChangeGroup {
 			}
 		}
 		
+		if (oldPartDuration <= 0) return;
 		while (selectionStart < selectionEnd) {
+			const passEnd: number = Math.min(selectionEnd, selectionStart + oldPartDuration);
 			for (const noteObject of notes) {
 				const noteStart: number = noteObject["start"] + selectionStart;
 				const noteEnd: number = noteObject["end"] + selectionStart;
-				if (noteStart >= selectionEnd) break;
+				if (noteStart >= passEnd) continue;
+				if (noteEnd <= noteStart) continue;
 				const note: Note = new Note(noteObject["pitches"][0], noteStart, noteEnd, noteObject["pins"][0]["size"], false);
 				note.pitches.length = 0;
 				for (const pitch of noteObject["pitches"]) {
@@ -1913,8 +2006,8 @@ export class ChangePaste extends ChangeGroup {
 				}
 				note.continuesLastPattern = (noteObject["continuesLastPattern"] === true) && (note.start == 0);
 				pattern.notes.splice(noteInsertionIndex++, 0, note);
-				if (note.end > selectionEnd) {
-					this.append(new ChangeNoteLength(doc, note, note.start, selectionEnd));
+				if (note.end > passEnd) {
+					this.append(new ChangeNoteLength(doc, note, note.start, passEnd));
 				}
 			}
 			
@@ -2293,17 +2386,60 @@ export class ChangeMoveNotesSideways extends ChangeGroup {
 	}
 }
 
+class ChangeBarBeatsValues extends UndoableChange {
+	constructor(private _doc: SongDocument, private _oldBeats: number, private _newBeats: number, private _oldBarBeats: number[], private _newBarBeats: number[]) {
+		super(false);
+		this._didSomething();
+	}
+
+	protected _doForwards(): void {
+		this._doc.song.beatsPerBar = this._newBeats;
+		this._doc.song.barBeats = this._newBarBeats.slice();
+		this._doc.currentPatternIsDirty = true;
+		this._doc.notifier.changed();
+	}
+
+	protected _doBackwards(): void {
+		this._doc.song.beatsPerBar = this._oldBeats;
+		this._doc.song.barBeats = this._oldBarBeats.slice();
+		this._doc.currentPatternIsDirty = true;
+		this._doc.notifier.changed();
+	}
+}
+
 export class ChangeBeatsPerBar extends ChangeGroup {
-	constructor(doc: SongDocument, newValue: number, strategy: string) {
+	constructor(doc: SongDocument, newValue: number, strategy: string, newBarBeats?: number[], startBar?: number, endBar?: number) {
 		super();
-		if (doc.song.beatsPerBar != newValue) {
+		const oldBeatsPerBar: number = doc.song.beatsPerBar;
+		const oldBarBeats: number[] = doc.song.barBeats ? doc.song.barBeats.slice() : [];
+		let targetBarBeats: number[];
+		let isGlobal: boolean = false;
+
+		if (newBarBeats !== undefined) {
+			targetBarBeats = newBarBeats.slice();
+			isGlobal = (startBar === undefined && endBar === undefined);
+		} else if (startBar !== undefined && endBar !== undefined) {
+			targetBarBeats = [];
+			for (let b = 0; b < doc.song.barCount; b++) {
+				if (b >= startBar && b <= endBar) {
+					targetBarBeats[b] = newValue;
+				} else {
+					targetBarBeats[b] = doc.song.getBeatsPerBar(b);
+				}
+			}
+			isGlobal = (startBar === 0 && endBar >= doc.song.barCount - 1);
+		} else {
+			targetBarBeats = [];
+			isGlobal = true;
+		}
+
+		if (isGlobal && oldBeatsPerBar != newValue) {
 			switch (strategy) {
 				case "splice": {
 					if (doc.song.beatsPerBar > newValue) {
-						const sequence: ChangeSequence = new ChangeSequence();
 						for (let i: number = 0; i < doc.song.getChannelCount(); i++) {
 							for (let j: number = 0; j < doc.song.channels[i].patterns.length; j++) {
-								sequence.append(new ChangeNoteTruncate(doc, doc.song.channels[i].patterns[j], newValue * Config.partsPerBeat, doc.song.beatsPerBar * Config.partsPerBeat));
+								this.append(new ChangeNoteTruncate(doc, doc.song.channels[i].patterns[j], newValue * Config.partsPerBeat, doc.song.beatsPerBar * Config.partsPerBeat));
 							}
 						}
 					}
@@ -2336,8 +2472,47 @@ export class ChangeBeatsPerBar extends ChangeGroup {
 				} break;
 				default: throw new Error("Unrecognized beats-per-bar conversion strategy.");
 			}
+		} else if (!isGlobal) {
+			const sBar = startBar ?? 0;
+			const eBar = endBar ?? (doc.song.barCount - 1);
+			for (let b = sBar; b <= eBar; b++) {
+				const oldBarBeatsVal = doc.song.getBeatsPerBar(b);
+				if (oldBarBeatsVal > newValue) {
+					for (let channelIndex: number = 0; channelIndex < doc.song.getChannelCount(); channelIndex++) {
+						const pattern: Pattern | null = doc.song.getPattern(channelIndex, b);
+						if (pattern != null) {
+							this.append(new ChangeNoteTruncate(doc, pattern, newValue * Config.partsPerBeat, oldBarBeatsVal * Config.partsPerBeat));
+						}
+					}
+				}
+			}
+		}
 
-			doc.song.beatsPerBar = newValue;
+		let allUniform = true;
+		if (targetBarBeats.length > 0) {
+			const firstVal = targetBarBeats[0] > 0 ? targetBarBeats[0] : oldBeatsPerBar;
+			for (let b = 0; b < doc.song.barCount; b++) {
+				const val = targetBarBeats[b] > 0 ? targetBarBeats[b] : firstVal;
+				if (val !== firstVal) {
+					allUniform = false;
+					break;
+				}
+			}
+			if (allUniform) {
+				newValue = firstVal;
+				targetBarBeats = [];
+			}
+		}
+
+		const nextGlobalBeats = (isGlobal || allUniform) ? newValue : oldBeatsPerBar;
+		const beatsChanged: boolean = (oldBeatsPerBar !== nextGlobalBeats);
+		const barBeatsChanged: boolean = (JSON.stringify(oldBarBeats) !== JSON.stringify(targetBarBeats));
+
+		if (beatsChanged || barBeatsChanged) {
+			this.append(new ChangeBarBeatsValues(doc, oldBeatsPerBar, nextGlobalBeats, oldBarBeats, targetBarBeats));
+			doc.song.beatsPerBar = nextGlobalBeats;
+			doc.song.barBeats = targetBarBeats.slice();
+			doc.currentPatternIsDirty = true;
 			doc.notifier.changed();
 			this._didSomething();
 		}
@@ -3111,8 +3286,9 @@ export class ChangeDragSelectedNotes extends ChangeSequence {
 		
 		const oldStart: number = doc.selection.patternSelectionStart;
 		const oldEnd: number = doc.selection.patternSelectionEnd;
-		const newStart: number = Math.max(0, Math.min(doc.song.beatsPerBar * Config.partsPerBeat, oldStart + parts));
-		const newEnd: number = Math.max(0, Math.min(doc.song.beatsPerBar * Config.partsPerBeat, oldEnd + parts));
+		const maxParts: number = doc.song.getBeatsPerBar(doc.bar) * Config.partsPerBeat;
+		const newStart: number = Math.max(0, Math.min(maxParts, oldStart + parts));
+		const newEnd: number = Math.max(0, Math.min(maxParts, oldEnd + parts));
 		if (newStart == newEnd) {
 			// Just erase the current contents of the selection:
 			this.append(new ChangeNoteTruncate(doc, pattern, oldStart, oldEnd));
@@ -3183,7 +3359,14 @@ export class ChangeDuplicateSelectedReusedPatterns extends ChangeGroup {
 						this.append(new ChangeEnsurePatternExists(doc, channelIndex, bar));
 						const newPattern: Pattern | null = doc.song.getPattern(channelIndex, bar);
 						if (newPattern == null) throw new Error();
-						this.append(new ChangePaste(doc, newPattern, copiedPattern.notes, 0, Config.partsPerBeat * doc.song.beatsPerBar, Config.partsPerBeat * doc.song.beatsPerBar));
+						let maxBeatsForPattern: number = doc.song.getBeatsPerBar(bar);
+						for (let b: number = bar; b < barStart + barWidth; b++) {
+							if (doc.song.channels[channelIndex].bars[b] === currentPatternIndex) {
+								maxBeatsForPattern = Math.max(maxBeatsForPattern, doc.song.getBeatsPerBar(b));
+							}
+						}
+						const barParts: number = Config.partsPerBeat * maxBeatsForPattern;
+						this.append(new ChangePaste(doc, newPattern, copiedPattern.notes, 0, barParts, barParts));
 						
 						// Copy the instruments into the new pattern.
 						newPattern.instruments.length = 0;
@@ -3531,3 +3714,57 @@ export class ChangeCompressor extends Change {
 		}
 	}
 }
+
+export class ChangeTogglePedalMarker extends UndoableChange {
+	private _doc: SongDocument;
+	private _pattern: Pattern;
+	private _step32: number;
+	private _pitch: number;
+	private _removedMarker: PedalMarker | null = null;
+	private _addedMarker: PedalMarker | null = null;
+
+	constructor(doc: SongDocument, pattern: Pattern, step32: number, pitch: number) {
+		super(false);
+		this._doc = doc;
+		this._pattern = pattern;
+		this._step32 = step32;
+		this._pitch = pitch;
+		if (pattern.pedalMarkers == null) pattern.pedalMarkers = [];
+		const existingIndex: number = pattern.pedalMarkers.findIndex(m => m.step32 === step32);
+		if (existingIndex !== -1) {
+			this._removedMarker = pattern.pedalMarkers[existingIndex];
+		} else {
+			this._addedMarker = {step32, pitch};
+		}
+		this._didSomething();
+		this.redo();
+	}
+
+	protected _doForwards(): void {
+		if (this._pattern.pedalMarkers == null) this._pattern.pedalMarkers = [];
+		if (this._removedMarker != null) {
+			const idx: number = this._pattern.pedalMarkers.findIndex(m => m.step32 === this._step32);
+			if (idx !== -1) this._pattern.pedalMarkers.splice(idx, 1);
+		} else if (this._addedMarker != null) {
+			const idx: number = this._pattern.pedalMarkers.findIndex(m => m.step32 === this._step32);
+			if (idx === -1) {
+				this._pattern.pedalMarkers.push({step32: this._step32, pitch: this._pitch});
+				this._pattern.pedalMarkers.sort((a, b) => a.step32 - b.step32);
+			}
+		}
+		this._doc.notifier.changed();
+	}
+
+	protected _doBackwards(): void {
+		if (this._pattern.pedalMarkers == null) this._pattern.pedalMarkers = [];
+		if (this._removedMarker != null) {
+			this._pattern.pedalMarkers.push(this._removedMarker);
+			this._pattern.pedalMarkers.sort((a, b) => a.step32 - b.step32);
+		} else if (this._addedMarker != null) {
+			const idx: number = this._pattern.pedalMarkers.findIndex(m => m.step32 === this._step32);
+			if (idx !== -1) this._pattern.pedalMarkers.splice(idx, 1);
+		}
+		this._doc.notifier.changed();
+	}
+}
+

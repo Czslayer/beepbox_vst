@@ -35,6 +35,13 @@ export class TipPrompt implements Prompt {
 					p("This setting controls the speed of your song, measured in beats-per-minute. A \"beat\" is the duration of the little gray rectangles in the pattern editor. (In conventional music notation, a \"quarter note\" is usually equivalent to \"beat\".)"),
 				);
 			} break;
+			case "practiceSpeed": {
+				message = div(
+					h2("Practice Speed (%)"),
+					p("This scales the playback speed as a percentage of the song's tempo without changing note pitches, undo history, or saved song data."),
+					p("Slow down tricky sections (for example, 50% or 75%) to practice playing or editing along, then click the % button or double-click the slider to return to 100%."),
+				);
+			} break;
 			case "reverb": {
 				message = div(
 					h2("Reverb"),

@@ -331,12 +331,23 @@ export class EditorConfig {
 					presetsCount++;
 				}
 
-				const newCategory: any = {
-					name: categoryName,
-					presets: toNameMap(categoryPresets),
-					index: EditorConfig.presetCategories.length,
-				};
-				(<any>EditorConfig.presetCategories).push(newCategory);
+				const existingCatIndex: number = EditorConfig.presetCategories.findIndex(
+					(cat, idx) => idx >= EditorConfig.builtInPresetCategoryCount && cat.name === categoryName
+				);
+				if (existingCatIndex !== -1) {
+					(<any>EditorConfig.presetCategories)[existingCatIndex] = {
+						name: categoryName,
+						presets: toNameMap(categoryPresets),
+						index: existingCatIndex,
+					};
+				} else {
+					const newCategory: any = {
+						name: categoryName,
+						presets: toNameMap(categoryPresets),
+						index: EditorConfig.presetCategories.length,
+					};
+					(<any>EditorConfig.presetCategories).push(newCategory);
+				}
 				banksCount++;
 			}
 		}

@@ -19,6 +19,7 @@ interface ChannelCopy {
 
 interface SelectionCopy {
 	partDuration: number;
+	barPartDurations?: number[];
 	channels: ChannelCopy[];
 }
 
@@ -248,12 +249,31 @@ export class Selection {
 	
 	public copy(): void {
 		const channels: ChannelCopy[] = [];
+		const barPartDurations: number[] = [];
+		const selectedBars: number[] = [];
+		for (const bar of this._eachSelectedBar()) {
+			selectedBars.push(bar);
+			if (!this.patternSelectionActive) {
+				barPartDurations.push(this._doc.song.getBeatsPerBar(bar) * Config.partsPerBeat);
+			}
+		}
 		
 		for (const channelIndex of this._eachSelectedChannel()) {
 			const patterns: Dictionary<PatternCopy> = {};
 			const bars: number[] = [];
+			const maxPartsPerPattern: Dictionary<number> = {};
 			
-			for (const bar of this._eachSelectedBar()) {
+			if (!this.patternSelectionActive) {
+				for (let i: number = 0; i < selectedBars.length; i++) {
+					const bar: number = selectedBars[i];
+					const patternNumber: number = this._doc.song.channels[channelIndex].bars[bar];
+					const key: string = String(patternNumber);
+					maxPartsPerPattern[key] = Math.max(maxPartsPerPattern[key] || 0, barPartDurations[i]);
+				}
+			}
+			
+			for (let i: number = 0; i < selectedBars.length; i++) {
+				const bar: number = selectedBars[i];
 				const patternNumber: number = this._doc.song.channels[channelIndex].bars[bar];
 				bars.push(patternNumber);
 				if (patterns[String(patternNumber)] == undefined) {
@@ -275,7 +295,14 @@ export class Selection {
 								notes.push(note);
 							}
 						} else {
-							notes = pattern.notes;
+							const maxParts: number = maxPartsPerPattern[String(patternNumber)] || (this._doc.song.getBeatsPerBar(bar) * Config.partsPerBeat);
+							for (const note of pattern.cloneNotes()) {
+								if (note.start >= maxParts) continue;
+								if (note.end > maxParts) {
+									new ChangeNoteLength(null, note, Math.max(note.start, 0), maxParts);
+								}
+								notes.push(note);
+							}
 						}
 					}
 					patterns[String(patternNumber)] = {"instruments": instruments, "notes": notes};
@@ -291,7 +318,10 @@ export class Selection {
 		}
 		
 		const selectionCopy: SelectionCopy = {
-			"partDuration": this.patternSelectionActive ? this.patternSelectionEnd - this.patternSelectionStart : this._doc.song.beatsPerBar * Config.partsPerBeat,
+			"partDuration": this.patternSelectionActive
+				? (this.patternSelectionEnd - this.patternSelectionStart)
+				: (barPartDurations.length > 0 ? barPartDurations[0] : this._doc.song.beatsPerBar * Config.partsPerBeat),
+			"barPartDurations": this.patternSelectionActive ? undefined : barPartDurations,
 			"channels": channels,
 		};
 		window.localStorage.setItem("selectionCopy", JSON.stringify(selectionCopy));
@@ -307,6 +337,14 @@ export class Selection {
 		if (selectionCopy == null) return;
 		const channelCopies: ChannelCopy[] = selectionCopy["channels"] || [];
 		const copiedPartDuration: number = selectionCopy["partDuration"] >>> 0;
+		const copiedBarPartDurations: number[] | undefined = Array.isArray(selectionCopy["barPartDurations"]) ? selectionCopy["barPartDurations"] : undefined;
+		const getSourcePartDuration = (pasteBarIndex: number, fallbackParts: number): number => {
+			if (!this.patternSelectionActive && copiedBarPartDurations != undefined && copiedBarPartDurations.length > 0) {
+				const d: number = copiedBarPartDurations[pasteBarIndex % copiedBarPartDurations.length] >>> 0;
+				if (d > 0) return d;
+			}
+			return copiedPartDuration > 0 ? copiedPartDuration : fallbackParts;
+		};
 		
 		const group: ChangeGroup = new ChangeGroup();
 		const fillSelection: boolean = this.boxSelectionActive;
@@ -333,13 +371,23 @@ export class Selection {
 				
 				const patternCopy: PatternCopy = patternCopies[String(copiedPatternIndex)];
 				const instrumentsCopy: number[] = this._parseCopiedInstrumentArray(patternCopy, channelIndex);
+				const targetBarParts: number = Config.partsPerBeat * this._doc.song.getBeatsPerBar(bar);
+				const sourceBarParts: number = getSourcePartDuration(0, targetBarParts);
 				
+				let reusedMatchingExisting: boolean = false;
 				if (currentPatternIndex == 0) {
 					const existingPattern: Pattern | undefined = this._doc.song.channels[channelIndex].patterns[copiedPatternIndex - 1];
 					if (existingPattern != undefined &&
 						!this.patternSelectionActive &&
-						((comparePatternNotes(patternCopy["notes"], existingPattern.notes) && patternsContainSameInstruments(instrumentsCopy, existingPattern.instruments)) ||
-						this._patternIndexIsUnused(channelIndex, copiedPatternIndex)))
+						sourceBarParts == targetBarParts &&
+						comparePatternNotes(patternCopy["notes"], existingPattern.notes) &&
+						patternsContainSameInstruments(instrumentsCopy, existingPattern.instruments))
+					{
+						group.append(new ChangePatternNumbers(this._doc, copiedPatternIndex, bar, channelIndex, 1, 1));
+						reusedMatchingExisting = true;
+					} else if (existingPattern != undefined &&
+						!this.patternSelectionActive &&
+						this._patternIndexIsUnused(channelIndex, copiedPatternIndex))
 					{
 						group.append(new ChangePatternNumbers(this._doc, copiedPatternIndex, bar, channelIndex, 1, 1));
 					} else {
@@ -347,10 +395,16 @@ export class Selection {
 					}
 				}
 				
-				const pattern: Pattern | null = this._doc.song.getPattern(channelIndex, bar);
-				if (pattern == null) throw new Error();
-				group.append(new ChangePaste(this._doc, pattern, patternCopy["notes"], this.patternSelectionActive ? this.patternSelectionStart : 0, this.patternSelectionActive ? this.patternSelectionEnd : Config.partsPerBeat * this._doc.song.beatsPerBar, copiedPartDuration));
-				if (currentPatternIndex == 0) group.append(new ChangeSetPatternInstruments(this._doc, channelIndex, instrumentsCopy, pattern));
+				if (!reusedMatchingExisting) {
+					const pattern: Pattern | null = this._doc.song.getPattern(channelIndex, bar);
+					if (pattern == null) throw new Error();
+					const pasteStart: number = this.patternSelectionActive ? Math.min(this.patternSelectionStart, targetBarParts) : 0;
+					const pasteEnd: number = this.patternSelectionActive ? Math.min(this.patternSelectionEnd, targetBarParts) : targetBarParts;
+					if (pasteStart < pasteEnd) {
+						group.append(new ChangePaste(this._doc, pattern, patternCopy["notes"], pasteStart, pasteEnd, sourceBarParts));
+					}
+					if (currentPatternIndex == 0) group.append(new ChangeSetPatternInstruments(this._doc, channelIndex, instrumentsCopy, pattern));
+				}
 			} else if (this.patternSelectionActive) {
 				const reusablePatterns: Dictionary<number> = {};
 				const usedPatterns: Dictionary<boolean> = {};
@@ -361,7 +415,8 @@ export class Selection {
 					const bar: number = this.boxSelectionBar + pasteBar;
 					const copiedPatternIndex: number = copiedBars[pasteBar % copiedBars.length] >>> 0;
 					const currentPatternIndex: number = this._doc.song.channels[channelIndex].bars[bar];
-					const reusedIndex: string = [copiedPatternIndex, currentPatternIndex].join(",");
+					const targetBarPartsForKey: number = Config.partsPerBeat * this._doc.song.getBeatsPerBar(bar);
+					const reusedIndex: string = [copiedPatternIndex, currentPatternIndex, targetBarPartsForKey].join(",");
 					if (copiedPatternIndex == 0 && currentPatternIndex == 0) continue;
 					if (reusablePatterns[reusedIndex] != undefined) {
 						group.append(new ChangePatternNumbers(this._doc, reusablePatterns[reusedIndex], bar, channelIndex, 1, 1));
@@ -397,11 +452,17 @@ export class Selection {
 					
 					const pattern: Pattern | null = this._doc.song.getPattern(channelIndex, bar);
 					if (pattern == null) throw new Error();
-					if (copiedPatternIndex == 0) {
-						group.append(new ChangeNoteTruncate(this._doc, pattern, this.patternSelectionStart, this.patternSelectionEnd));
-					} else {
-						const patternCopy: PatternCopy = patternCopies[String(copiedPatternIndex)];
-						group.append(new ChangePaste(this._doc, pattern, patternCopy["notes"], this.patternSelectionStart, this.patternSelectionEnd, copiedPartDuration));
+					const targetBarParts: number = Config.partsPerBeat * this._doc.song.getBeatsPerBar(bar);
+					const pasteStart: number = Math.min(this.patternSelectionStart, targetBarParts);
+					const pasteEnd: number = Math.min(this.patternSelectionEnd, targetBarParts);
+					if (pasteStart < pasteEnd) {
+						if (copiedPatternIndex == 0) {
+							group.append(new ChangeNoteTruncate(this._doc, pattern, pasteStart, pasteEnd));
+						} else {
+							const patternCopy: PatternCopy = patternCopies[String(copiedPatternIndex)];
+							const sourceBarParts: number = getSourcePartDuration(pasteBar, targetBarParts);
+							group.append(new ChangePaste(this._doc, pattern, patternCopy["notes"], pasteStart, pasteEnd, sourceBarParts));
+						}
 					}
 					
 					reusablePatterns[reusedIndex] = this._doc.song.channels[channelIndex].bars[bar];
@@ -418,7 +479,9 @@ export class Selection {
 				for (let pasteBar: number = 0; pasteBar < pasteWidth; pasteBar++) {
 					const bar: number = this.boxSelectionBar + pasteBar;
 					const copiedPatternIndex: number = copiedBars[pasteBar % copiedBars.length] >>> 0;
-					const reusedIndex: string = String(copiedPatternIndex);
+					const targetBarParts: number = Config.partsPerBeat * this._doc.song.getBeatsPerBar(bar);
+					const sourceBarParts: number = getSourcePartDuration(pasteBar, targetBarParts);
+					const reusedIndex: string = copiedPatternIndex + "_" + targetBarParts + "_" + sourceBarParts;
 					
 					if (copiedPatternIndex == 0) continue;
 					if (reusablePatterns[reusedIndex] != undefined) {
@@ -431,7 +494,7 @@ export class Selection {
 					const existingPattern: Pattern | undefined = this._doc.song.channels[channelIndex].patterns[copiedPatternIndex - 1];
 					
 					if (existingPattern != undefined &&
-						copiedPartDuration == Config.partsPerBeat * this._doc.song.beatsPerBar &&
+						sourceBarParts == targetBarParts &&
 						comparePatternNotes(patternCopy["notes"], existingPattern.notes) &&
 						patternsContainSameInstruments(instrumentsCopy, existingPattern.instruments))
 					{
@@ -444,7 +507,7 @@ export class Selection {
 						}
 						const pattern: Pattern | null = this._doc.song.getPattern(channelIndex, bar);
 						if (pattern == null) throw new Error();
-						group.append(new ChangePaste(this._doc, pattern, patternCopy["notes"], this.patternSelectionActive ? this.patternSelectionStart : 0, this.patternSelectionActive ? this.patternSelectionEnd : Config.partsPerBeat * this._doc.song.beatsPerBar, copiedPartDuration));
+						group.append(new ChangePaste(this._doc, pattern, patternCopy["notes"], 0, targetBarParts, sourceBarParts));
 						group.append(new ChangeSetPatternInstruments(this._doc, channelIndex, instrumentsCopy, pattern));
 					}
 					

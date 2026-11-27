@@ -47,6 +47,14 @@ export class SongDocument {
 	public addedEffect: boolean = false;
 	public addedEnvelope: boolean = false;
 	public currentPatternIsDirty: boolean = false;
+	public sustainPedalMarkingMode: boolean = false;
+	public tempoSpeedPercent: number = 100;
+
+	public toggleSustainPedalMarkingMode(): void {
+		this.sustainPedalMarkingMode = !this.sustainPedalMarkingMode;
+		this.performance.setSustainPedal(this.sustainPedalMarkingMode);
+		this.notifier.changed();
+	}
 	
 	private static readonly _maximumUndoHistory: number = 100;
 	private _recovery: SongRecovery = new SongRecovery();
@@ -87,6 +95,7 @@ export class SongDocument {
 		songString = this.song.toBase64String();
 		this.synth = new Synth(this.song);
 		this.synth.volume = this._calcVolume();
+		this.synth.playbackSpeed = this.tempoSpeedPercent / 100.0;
 		this.synth.anticipatePoorPerformance = isMobile;
 		
 		let state: HistoryState | null = this._getHistoryState();
@@ -422,6 +431,15 @@ export class SongDocument {
 		this.prefs.volume = val;
 		this.prefs.save();
 		this.synth.volume = this._calcVolume();
+	}
+
+	public setTempoSpeedPercent(percent: number): void {
+		const clamped: number = Math.max(10, Math.min(300, Math.round(percent)));
+		if (this.tempoSpeedPercent !== clamped) {
+			this.tempoSpeedPercent = clamped;
+			this.synth.playbackSpeed = clamped / 100.0;
+			this.notifier.changed();
+		}
 	}
 	
 	private _calcVolume(): number {

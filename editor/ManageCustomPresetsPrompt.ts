@@ -22,7 +22,7 @@ export class ManageCustomPresetsPrompt implements Prompt {
 		this.container = div({class: "prompt noSelection", style: "width: 360px;"},
 			h2("Manage Custom Channel Presets"),
 			p({style: `font-size: smaller; color: ${ColorConfig.secondaryText}; margin: 0.2em 0 0.5em 0;`},
-				"Custom presets save up to 4 simultaneous instruments for a channel."
+				"Custom presets save multiple simultaneous instruments for a channel."
 			),
 			this._presetListContainer,
 			div({style: "display: flex; justify-content: space-between; align-items: center; margin-top: 0.5em;"},

@@ -14,6 +14,7 @@ export class GroupSectionBar {
 	private _renderedBarCount: number = -1;
 	private _renderedSectionsJson: string = "";
 	private _renderedMovementsJson: string = "";
+	private _renderedBarBeatsJson: string = "";
 
 	constructor(private _doc: SongDocument) {
 		const addPartBtn = button({
@@ -171,6 +172,7 @@ export class GroupSectionBar {
 
 		const sectionsJson = JSON.stringify(sections);
 		const movementsJson = JSON.stringify(movements);
+		const barBeatsJson = JSON.stringify(this._doc.song.barBeats) + "_" + this._doc.song.beatsPerBar + "_" + JSON.stringify(this._doc.song.barTempos) + "_" + this._doc.song.tempo;
 
 		const totalWidth = barWidth * barCount;
 		this.trackContainer.style.width = totalWidth + "px";
@@ -179,7 +181,8 @@ export class GroupSectionBar {
 			this._renderedBarWidth === barWidth &&
 			this._renderedBarCount === barCount &&
 			this._renderedSectionsJson === sectionsJson &&
-			this._renderedMovementsJson === movementsJson
+			this._renderedMovementsJson === movementsJson &&
+			this._renderedBarBeatsJson === barBeatsJson
 		) {
 			return;
 		}
@@ -188,6 +191,7 @@ export class GroupSectionBar {
 		this._renderedBarCount = barCount;
 		this._renderedSectionsJson = sectionsJson;
 		this._renderedMovementsJson = movementsJson;
+		this._renderedBarBeatsJson = barBeatsJson;
 
 		while (this.trackContainer.firstChild) {
 			this.trackContainer.removeChild(this.trackContainer.firstChild);
@@ -200,6 +204,76 @@ export class GroupSectionBar {
 		this.trackContainer.appendChild(rowGuide0);
 		this.trackContainer.appendChild(rowGuide1);
 		this.trackContainer.appendChild(rowGuide2);
+
+		// Render time signature & tempo change badges and beacons
+		const hasAnyBarTempos = this._doc.song.barTempos != null && this._doc.song.barTempos.some(t => t > 0);
+		let prevBeats = -1;
+		let prevTempo = -1;
+		for (let b = 0; b < barCount; b++) {
+			const currentBeats = this._doc.song.getBeatsPerBar(b);
+			const currentTempo = this._doc.song.getTempoForBar(b);
+			const tsChange = (b > 0 && currentBeats !== prevBeats);
+			const tempoChange = (b > 0 && currentTempo !== prevTempo);
+			if (b === 0 || tsChange || tempoChange) {
+				const isChange = (tsChange || tempoChange);
+				prevBeats = currentBeats;
+				prevTempo = currentTempo;
+
+				if (isChange) {
+					// Draw an illuminated vertical line through the whole section track height
+					const beaconColor = tsChange ? "#ffb400" : "#55dd88";
+					const beaconLine = div({
+						style: `
+							position: absolute;
+							left: ${b * barWidth}px;
+							top: 0;
+							width: 2px;
+							height: 82px;
+							background: ${beaconColor};
+							box-shadow: 0 0 6px ${tsChange ? "rgba(255, 180, 0, 0.9)" : "rgba(85, 221, 136, 0.9)"};
+							pointer-events: none;
+							z-index: 28;
+						`
+					});
+					this.trackContainer.appendChild(beaconLine);
+				}
+
+				const showTempo = tempoChange || (b === 0 && hasAnyBarTempos);
+				const labelText = (tempoChange && !tsChange)
+					? `⚡ ♩${currentTempo}`
+					: `${isChange ? "⚡ " : ""}${currentBeats}/4${showTempo ? ` • ♩${currentTempo}` : ""}`;
+				const barIndex = b;
+				const tsTag = div({
+					title: isChange
+						? `⚡ Change at Bar ${b + 1}: ${currentBeats}/4 • ${currentTempo} BPM • Click to edit`
+						: `Bar ${b + 1}: ${currentBeats}/4 • ${currentTempo} BPM • Click to edit`,
+					style: `
+						position: absolute;
+						left: ${b * barWidth + (isChange ? 3 : 2)}px;
+						top: 2px;
+						background: ${tsChange ? "rgba(255, 170, 0, 0.45)" : (tempoChange ? "rgba(40, 140, 80, 0.55)" : "rgba(35, 60, 95, 0.8)")};
+						border: 1px solid ${tsChange ? "#ffb400" : (tempoChange ? "#55dd88" : "#88bbff")};
+						border-radius: 3px;
+						padding: 1px 4px;
+						font-size: 8px;
+						font-weight: bold;
+						color: ${tsChange ? "#ffe875" : (tempoChange ? "#b5ffcf" : "#c0dbff")};
+						cursor: pointer;
+						z-index: 30;
+						pointer-events: auto;
+						box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+						white-space: nowrap;
+					`
+				}, labelText);
+
+				tsTag.addEventListener("click", (e: MouseEvent) => {
+					e.stopPropagation();
+					this._doc.selection.setChannelBar(this._doc.channel, barIndex);
+					this._doc.openPrompt("beatsPerBar");
+				});
+				this.trackContainer.appendChild(tsTag);
+			}
+		}
 
 		// 1. Render Movement / Part Markers on Row 0 (top)
 		for (const mov of movements) {

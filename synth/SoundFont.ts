@@ -76,9 +76,20 @@ export class SoundFontPreset {
 
 		let matchedSample: SF2Sample | null = null;
 		let combinedGens: Map<number, number> = new Map();
+		let presetGlobalGens: Map<number, number> = new Map();
 
 		// Iterate preset zones
-		for (const pZone of this.zones) {
+		for (let pzIdx = 0; pzIdx < this.zones.length; pzIdx++) {
+			const pZone = this.zones[pzIdx];
+			const instId = pZone.instrumentID ?? pZone.generators.get(41);
+			if (instId === undefined) {
+				if (pzIdx === 0) {
+					presetGlobalGens = pZone.generators;
+				}
+				continue;
+			}
+			if (instId < 0 || instId >= sf.instruments.length) continue;
+
 			const pKeyMin = pZone.keyRangeMin ?? 0;
 			const pKeyMax = pZone.keyRangeMax ?? 127;
 			const pVelMin = pZone.velRangeMin ?? 0;
@@ -87,17 +98,17 @@ export class SoundFontPreset {
 			if (midiPitch < pKeyMin || midiPitch > pKeyMax) continue;
 			if (velocity < pVelMin || velocity > pVelMax) continue;
 
-			const instId = pZone.instrumentID ?? pZone.generators.get(41);
-			if (instId === undefined || instId < 0 || instId >= sf.instruments.length) continue;
-
 			const inst = sf.instruments[instId];
 			let instGlobalGens: Map<number, number> = new Map();
 
-			for (const iZone of inst.zones) {
+			for (let izIdx = 0; izIdx < inst.zones.length; izIdx++) {
+				const iZone = inst.zones[izIdx];
 				const sId = iZone.sampleID ?? iZone.generators.get(53);
 				if (sId === undefined) {
 					// Instrument global zone
-					instGlobalGens = iZone.generators;
+					if (izIdx === 0) {
+						instGlobalGens = iZone.generators;
+					}
 					continue;
 				}
 
@@ -112,10 +123,21 @@ export class SoundFontPreset {
 				if (sId >= 0 && sId < sf.samples.length) {
 					matchedSample = sf.samples[sId];
 
-					// Merge generators: preset zone -> inst global -> inst zone
-					for (const [k, v] of pZone.generators) combinedGens.set(k, v);
+					// Merge instrument generators: inst global -> inst zone (overrides global)
 					for (const [k, v] of instGlobalGens) combinedGens.set(k, v);
 					for (const [k, v] of iZone.generators) combinedGens.set(k, v);
+
+					// Merge preset-level generators (preset global -> preset zone), applying additive tuning per SF2 spec
+					const presetMerged: Map<number, number> = new Map();
+					for (const [k, v] of presetGlobalGens) presetMerged.set(k, v);
+					for (const [k, v] of pZone.generators) presetMerged.set(k, v);
+					for (const [k, v] of presetMerged) {
+						if (k === 51 || k === 52) {
+							combinedGens.set(k, (combinedGens.get(k) ?? 0) + v);
+						} else if (k !== 58 && !combinedGens.has(k)) {
+							combinedGens.set(k, v);
+						}
+					}
 					break;
 				}
 			}
@@ -134,7 +156,8 @@ export class SoundFontPreset {
 
 		// Generator values
 		const rootKeyGen = combinedGens.get(58); // overridingRootKey
-		const rootKey = (rootKeyGen !== undefined && rootKeyGen >= 0 && rootKeyGen <= 127) ? rootKeyGen : (matchedSample.originalPitch ?? 60);
+		const rawOriginalPitch = (matchedSample.originalPitch !== undefined && matchedSample.originalPitch <= 127) ? matchedSample.originalPitch : 60;
+		const rootKey = (rootKeyGen !== undefined && rootKeyGen >= 0 && rootKeyGen <= 127) ? rootKeyGen : rawOriginalPitch;
 		const fineTuneGen = combinedGens.get(52) ?? 0; // fineTune (cents)
 		const coarseTuneGen = combinedGens.get(51) ?? 0; // coarseTune (semitones)
 		const fineTune = fineTuneGen + coarseTuneGen * 100 + (matchedSample.pitchCorrection ?? 0);
@@ -269,7 +292,8 @@ export class SoundFontRegistry {
 
 	public static register(sf: SoundFont): void {
 		if (!sf) return;
-		const existingIdx = SoundFontRegistry._soundFonts.findIndex(s => s.name === sf.name);
+		const sfNameLower = (sf.name || "").toLowerCase().trim();
+		const existingIdx = SoundFontRegistry._soundFonts.findIndex(s => (s.name || "").toLowerCase().trim() === sfNameLower);
 		if (existingIdx !== -1) {
 			SoundFontRegistry._soundFonts[existingIdx] = sf;
 		} else {
@@ -317,10 +341,25 @@ export class SoundFontRegistry {
 	}
 
 	public static getPreset(bank: number, program: number, isDrum: boolean = false, sfName?: string): SoundFontPreset | null {
-		if (sfName) {
-			const sfKey = `${sfName.toLowerCase().trim()}_${bank}_${program}_${isDrum ? "drum" : "pitch"}`;
-			const direct = SoundFontRegistry._presetsByBankProg.get(sfKey);
-			if (direct) return direct;
+		const sfNameLower = sfName ? sfName.toLowerCase().trim() : "";
+		if (sfNameLower) {
+			const sfKey = `${sfNameLower}_${bank}_${program}_${isDrum ? "drum" : "pitch"}`;
+			const directSf = SoundFontRegistry._presetsByBankProg.get(sfKey);
+			if (directSf) return directSf;
+
+			// Search within the requested SoundFont first before falling back to other SoundFonts
+			const targetSf = SoundFontRegistry._soundFonts.find(s => (s.name || "").toLowerCase().trim() === sfNameLower);
+			if (targetSf) {
+				for (const p of targetSf.presets) {
+					if (p.bank === bank && p.preset === program) return p;
+				}
+				for (const p of targetSf.presets) {
+					if (p.preset === program && p.isDrum === isDrum) return p;
+				}
+				for (const p of targetSf.presets) {
+					if (p.preset === program) return p;
+				}
+			}
 		}
 
 		const key = `${bank}_${program}_${isDrum ? "drum" : "pitch"}`;
@@ -329,12 +368,12 @@ export class SoundFontRegistry {
 
 		// Fallback without drum tag
 		for (const p of SoundFontRegistry._presetsByBankProg.values()) {
-			if ((!sfName || p.soundFont.name.toLowerCase().trim() === sfName.toLowerCase().trim()) && p.bank === bank && p.preset === program) return p;
+			if (p.bank === bank && p.preset === program) return p;
 		}
 
-		// Fallback by program only if bank 0
+		// Fallback by program only
 		for (const p of SoundFontRegistry._presetsByBankProg.values()) {
-			if ((!sfName || p.soundFont.name.toLowerCase().trim() === sfName.toLowerCase().trim()) && p.preset === program && p.isDrum === isDrum) return p;
+			if (p.preset === program && p.isDrum === isDrum) return p;
 		}
 
 		// Fallback to first available preset
@@ -376,6 +415,7 @@ export class SoundFontRegistry {
 
 export class SoundFont {
 	public name: string = "";
+	public fileName: string = "";
 	public author: string = "";
 	public copyright: string = "";
 	public date: string = "";
@@ -387,7 +427,9 @@ export class SoundFont {
 
 	public static parse(buffer: ArrayBuffer, fileName: string = "SoundFont"): SoundFont {
 		const sf: SoundFont = new SoundFont();
-		sf.name = fileName.replace(/\.[^/.]+$/, "");
+		const baseFileName = fileName.replace(/\.[^/.]+$/, "").trim() || "SoundFont";
+		sf.fileName = baseFileName;
+		sf.name = baseFileName;
 
 		const view: DataView = new DataView(buffer);
 		let offset = 0;
@@ -467,7 +509,10 @@ export class SoundFont {
 					const chunkSize = readUint32LE();
 					const chunkEnd = offset + chunkSize;
 
-					if (chunkId === "INAM") sf.name = readString(chunkSize);
+					if (chunkId === "INAM") {
+						const inam = readString(chunkSize);
+						if (inam.length > 0) sf.name = inam;
+					}
 					else if (chunkId === "IENG") sf.author = readString(chunkSize);
 					else if (chunkId === "ICOP") sf.copyright = readString(chunkSize);
 					else if (chunkId === "ICRD") sf.date = readString(chunkSize);
@@ -665,6 +710,19 @@ export class SoundFont {
 			if (a.bank !== b.bank) return a.bank - b.bank;
 			return a.preset - b.preset;
 		});
+
+		// Disambiguate if a different .sf2 file shares the same internal INAM name
+		const existingWithSameName = SoundFontRegistry.getSoundFonts().find(
+			s => (s.name || "").toLowerCase().trim() === (sf.name || "").toLowerCase().trim()
+		);
+		if (existingWithSameName && existingWithSameName.fileName && existingWithSameName.fileName.toLowerCase().trim() !== sf.fileName.toLowerCase().trim()) {
+			let candidate = `${sf.name} (${sf.fileName})`;
+			let suffix = 2;
+			while (SoundFontRegistry.getSoundFonts().some(s => (s.name || "").toLowerCase().trim() === candidate.toLowerCase().trim())) {
+				candidate = `${sf.name} (${sf.fileName} ${suffix++})`;
+			}
+			sf.name = candidate;
+		}
 
 		// Register in global registry
 		SoundFontRegistry.register(sf);

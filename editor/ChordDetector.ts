@@ -105,8 +105,9 @@ export class ChordDetector {
 		}
 
 		if (this._doc.synth.playing && this._doc.song) {
-			const partsPerBar = this._doc.song.beatsPerBar * Config.partsPerBeat;
-			const currentPart = Math.floor(this._doc.synth.playhead * partsPerBar);
+			const playBar = Math.floor(this._doc.synth.playhead);
+			const partsPerBar = this._doc.song.getBeatsPerBar(playBar) * Config.partsPerBeat;
+			const currentPart = Math.floor((this._doc.synth.playhead - playBar) * partsPerBar) + playBar * 1000;
 			if (currentPart === this._lastPart) {
 				return;
 			}
@@ -188,17 +189,14 @@ export class ChordDetector {
 
 		// Determine current part/tick
 		const partsPerBeat = Config.partsPerBeat;
-		const partsPerBar = song.beatsPerBar * partsPerBeat;
-		let currentPart = 0;
+		let currentBar = this._doc.bar;
+		let partInBar = 0;
 
 		if (this._doc.synth.playing) {
-			currentPart = Math.floor(this._doc.synth.playhead * partsPerBar);
-		} else {
-			currentPart = this._doc.bar * partsPerBar;
+			currentBar = Math.max(0, Math.min(song.barCount - 1, Math.floor(this._doc.synth.playhead)));
+			const partsPerBar = song.getBeatsPerBar(currentBar) * partsPerBeat;
+			partInBar = Math.max(0, Math.floor((this._doc.synth.playhead - currentBar) * partsPerBar));
 		}
-
-		const currentBar = Math.floor(currentPart / partsPerBar);
-		const partInBar = currentPart % partsPerBar;
 
 		// Collect pitches ONLY from this channel
 		const pattern = song.getPattern(channelIndex, currentBar);

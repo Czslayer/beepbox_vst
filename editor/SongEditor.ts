@@ -47,8 +47,9 @@ import {CustomPresetManager, CustomPreset} from "./CustomPresetManager.js";
 import {SaveCustomPresetPrompt} from "./SaveCustomPresetPrompt.js";
 import {ManageCustomPresetsPrompt} from "./ManageCustomPresetsPrompt.js";
 import {SectionManager} from "./SectionManager.js";
-import {Change} from "./Change.js";
-import {ChangeTempo, ChangeChorus, ChangeEchoDelay, ChangeEchoSustain, ChangeReverb, ChangeVolume, ChangePan, ChangePatternSelection, ChangeSupersawDynamism, ChangeSupersawSpread, ChangeSupersawShape, ChangePulseWidth, ChangeFeedbackAmplitude, ChangeOperatorAmplitude, ChangeOperatorFrequency, ChangeOperatorWave, ChangeDrumsetEnvelope, ChangePasteInstrument, ChangePreset, pickRandomPresetValue, ChangeRandomGeneratedInstrument, ChangeScale, ChangeDetectKey, ChangeKey, ChangeRhythm, ChangeFeedbackType, ChangeAlgorithm, ChangeCustomizeInstrument, ChangeChipWave, ChangeNoiseWave, ChangeTransition, ChangeToggleEffects, ChangeVibrato, ChangeUnison, ChangeChord, ChangeSong, ChangePitchShift, ChangeDetune, ChangeDistortion, ChangeStringSustain, ChangeBitcrusherFreq, ChangeBitcrusherQuantization, ChangeAddEnvelope, ChangeAddChannelInstrument, ChangeRemoveChannelInstrument, ChangeVibratoDelay, ChangeVibratoDepth, ChangePhaser, ChangeGain, ChangeCompressor, ChangeLoadChannelPreset, ChangeChannelName} from "./changes.js";
+import {SoundFontRegistry, SoundFontPreset} from "../synth/SoundFont.js";
+import {Change, ChangeGroup, ChangeSequence} from "./Change.js";
+import {ChangeTempo, ChangeChorus, ChangeEchoDelay, ChangeEchoSustain, ChangeReverb, ChangeVolume, ChangePan, ChangePatternSelection, ChangeSupersawDynamism, ChangeSupersawSpread, ChangeSupersawShape, ChangePulseWidth, ChangeFeedbackAmplitude, ChangeOperatorAmplitude, ChangeOperatorFrequency, ChangeOperatorWave, ChangeDrumsetEnvelope, ChangePasteInstrument, ChangePreset, pickRandomPresetValue, ChangeRandomGeneratedInstrument, ChangeScale, ChangeDetectKey, ChangeKey, ChangeRhythm, ChangeFeedbackType, ChangeAlgorithm, ChangeCustomizeInstrument, ChangeChipWave, ChangeNoiseWave, ChangeTransition, ChangeToggleEffects, ChangeVibrato, ChangeUnison, ChangeChord, ChangeSong, ChangePitchShift, ChangeDetune, ChangeDistortion, ChangeStringSustain, ChangeBitcrusherFreq, ChangeBitcrusherQuantization, ChangeAddEnvelope, ChangeAddChannelInstrument, ChangeRemoveChannelInstrument, ChangeVibratoDelay, ChangeVibratoDepth, ChangePhaser, ChangeGain, ChangeCompressor, ChangeLoadChannelPreset, ChangeChannelName, ChangeEnsurePatternExists, ChangeTogglePedalMarker} from "./changes.js";
 
 const {a, button, div, input, select, span, optgroup, option} = HTML;
 
@@ -226,6 +227,8 @@ export class SongEditor {
 	private readonly _stopButton: HTMLButtonElement = button({class: "stopButton", style: "display: none;", type: "button", title: "Stop Recording (Space)"}, "Stop Recording");
 	private readonly _prevBarButton: HTMLButtonElement = button({class: "prevBarButton", type: "button", title: "Previous Bar (left bracket)"});
 	private readonly _nextBarButton: HTMLButtonElement = button({class: "nextBarButton", type: "button", title: "Next Bar (right bracket)"});
+	private readonly _sustainPedalButton: HTMLButtonElement = button({class: "sustainPedalButton", type: "button", title: "Toggle Sustain Pedal Marking (Shift+P)", style: "font-size: 11px; font-weight: bold; padding: 2px 6px; margin: 0 2px; cursor: pointer; border-radius: 4px;"}, span("Pedal"));
+	private readonly _timeSignatureButton: HTMLButtonElement = button({type: "button", title: "Change Time Signatures & Beats Per Bar", style: "width: 100%; box-sizing: border-box; background: rgba(255,255,255,0.08); color: #fff; border: 1px solid rgba(255,255,255,0.2); border-radius: 3px; padding: 2px 5px; font-size: 11px; font-weight: bold; cursor: pointer; text-align: center;"}, "4/4");
 	private readonly _channelNameInput: HTMLInputElement = input({type: "text", style: "width: 100%; box-sizing: border-box; background: rgba(0,0,0,0.2); color: #fff; border: 1px solid rgba(255,255,255,0.2); border-radius: 3px; padding: 2px 5px; font-size: 11px;", placeholder: "e.g. Lead / Pad"});
 	private readonly _volumeSlider: Slider = new Slider(input({title: "main volume", style: "flex-grow: 1; margin: 0;", type: "range", min: "0", max: "75", value: "50", step: "1"}), this.doc, (oldValue: number, newValue: number) => { this._setVolumeSlider(); return null; });
 	private readonly _fileMenu: HTMLSelectElement = select({style: "width: 100%;"},
@@ -264,6 +267,7 @@ export class SongEditor {
 		option({value: "tempo"}, "⏱️ Tempo & Bar Tempo Settings..."),
 		option({value: "groupSection"}, "📁 Group Highlighted Bars into Section (G)"),
 		option({value: "markMovement"}, "🎭 Mark Song Part / Movement..."),
+		option({value: "sustainPedal"}, "Sustain Pedal Marking (⇧P)"),
 		option({value: "aiGenerateSection"}, "✨ AI Generate Next Section (+8 Bars)..."),
 		option({value: "aiAutoSection"}, "🔍 AI Auto-Section Full Song..."),
 		option({value: "clearSections"}, "❌ Clear All Bar Sections"),
@@ -292,6 +296,9 @@ export class SongEditor {
 	private readonly _keySelect: HTMLSelectElement = buildOptions(select(), Config.keys.map(key=>key.name).reverse());
 	private readonly _tempoSlider: Slider = new Slider(input({style: "margin: 0; width: 4em; flex-grow: 1; vertical-align: middle;", type: "range", min: "0", max: "14", value: "7", step: "1"}), this.doc, (oldValue: number, newValue: number) => new ChangeTempo(this.doc, oldValue, Math.round(120.0 * Math.pow(2.0, (-4.0 + newValue) / 9.0))));
 	private readonly _tempoStepper: HTMLInputElement = input({style: "width: 3em; margin-left: 0.4em; vertical-align: middle;", type: "number", step: "1"});
+	private readonly _practiceSpeedSlider: Slider = new Slider(input({title: "Practice playback speed % (double-click to reset to 100%)", style: "margin: 0; width: 2.6em; flex-grow: 1; vertical-align: middle;", type: "range", min: "25", max: "200", value: "100", step: "5"}), this.doc, () => { this._whenSetPracticeSpeedFromSlider(); return null; });
+	private readonly _practiceSpeedStepper: HTMLInputElement = input({style: "width: 3em; margin-left: 0.3em; vertical-align: middle;", type: "number", min: "10", max: "300", step: "5", value: "100", title: "Practice playback speed % (10–300%)"});
+	private readonly _practiceSpeedResetButton: HTMLButtonElement = button({type: "button", style: "width: auto; height: 22px; padding: 0 4px; margin-left: 0.2em; font-size: 11px; flex-shrink: 0;", title: "Practice playback speed % (click to reset to 100%)"}, "%");
 	private readonly _chorusSlider: Slider = new Slider(input({style: "margin: 0;", type: "range", min: "0", max: Config.chorusRange - 1, value: "0", step: "1"}), this.doc, (oldValue: number, newValue: number) => new ChangeChorus(this.doc, oldValue, newValue));
 	private readonly _chorusRow: HTMLDivElement = div({class: "selectRow"}, span({class: "tip", onclick: ()=>this._openPrompt("chorus")}, "Chorus:"), this._chorusSlider.container);
 	private readonly _reverbSlider: Slider = new Slider(input({style: "margin: 0;", type: "range", min: "0", max: Config.reverbRange - 1, value: "0", step: "1"}), this.doc, (oldValue: number, newValue: number) => new ChangeReverb(this.doc, oldValue, newValue));
@@ -305,13 +312,25 @@ export class SongEditor {
 	private _lastCustomPresetsJson: string = "";
 	private readonly _pitchedPresetSelect: HTMLSelectElement = buildPresetOptions(false);
 	private readonly _drumPresetSelect: HTMLSelectElement = buildPresetOptions(true);
+	private readonly _presetSearchInput: HTMLInputElement = input({type: "text", class: "preset-search-input", placeholder: "Search instrument names...", title: "Search built-in presets, custom presets, and loaded SoundFonts"});
+	private readonly _presetSearchClearButton: HTMLButtonElement = button({type: "button", class: "preset-search-clear", title: "Clear search", style: "display: none;"}, "×");
+	private readonly _presetSearchResults: HTMLDivElement = div({class: "preset-search-results", style: "display: none;"});
+	private readonly _presetSearchRow: HTMLDivElement = div({class: "preset-search-container"},
+		div({class: "preset-search-input-wrap"},
+			this._presetSearchInput,
+			this._presetSearchClearButton,
+		),
+		this._presetSearchResults,
+	);
+	private _presetSearchFilteredItems: Array<{label: string; category: string; kind: "preset" | "customPreset" | "soundfont"; value?: number; customPreset?: CustomPreset; sfPreset?: SoundFontPreset}> = [];
+	private _presetSearchHighlightIndex: number = -1;
 	private readonly _algorithmSelect: HTMLSelectElement = buildOptions(select(), Config.algorithms.map(algorithm=>algorithm.name));
 	private readonly _algorithmSelectRow: HTMLDivElement = div({class: "selectRow"}, span({class: "tip", onclick: ()=>this._openPrompt("algorithm")}, "Algorithm:"), div({class: "selectContainer"}, this._algorithmSelect));
 	private readonly _instrumentButtons: HTMLButtonElement[] = [];
 	private readonly _instrumentAddButton: HTMLButtonElement = button({type: "button", class: "add-instrument last-button"});
 	private readonly _instrumentRemoveButton: HTMLButtonElement = button({type: "button", class: "remove-instrument"});
 	private readonly _instrumentsButtonBar: HTMLDivElement = div({class: "instrument-bar"}, this._instrumentRemoveButton, this._instrumentAddButton);
-	private readonly _instrumentsButtonRow: HTMLDivElement = div({class: "selectRow", style: "display: none;"}, span({class: "tip", onclick: ()=>this._openPrompt("instrumentIndex")}, "Instrument:"), this._instrumentsButtonBar);
+	private readonly _instrumentsButtonRow: HTMLDivElement = div({class: "selectRow instrument-row", style: "display: none;"}, span({class: "tip", onclick: ()=>this._openPrompt("instrumentIndex")}, "Instrument:"), this._instrumentsButtonBar);
 	private readonly _instrumentCopyButton: HTMLButtonElement = button({type: "button", class: "copy-instrument", title: "Copy Instrument (⇧C)"}, "Copy");
 	private readonly _instrumentPasteButton: HTMLButtonElement = button({type: "button", class: "paste-instrument", title: "Paste Instrument (⇧V)"}, "Paste");
 	private readonly _instrumentCopyPasteRow: HTMLDivElement = div({class: "instrumentCopyPasteRow", style: "display: none;"}, this._instrumentCopyButton, this._instrumentPasteButton);
@@ -453,6 +472,7 @@ export class SongEditor {
 			span({class: "tip", onclick: ()=>this._openPrompt("instrumentType")}, "Type:"),
 			div({class: "selectContainer"}, this._pitchedPresetSelect, this._drumPresetSelect),
 		),
+		this._presetSearchRow,
 		this._customizeInstrumentButton,
 		this._customInstrumentSettingsGroup,
 	);
@@ -525,8 +545,20 @@ export class SongEditor {
 				),
 			),
 			div({class: "selectRow"},
+				span({class: "tip", onclick: ()=>this._openPrompt("practiceSpeed"), title: "Practice playback speed modifier (%) — does not change song BPM"}, "Tempo %:"),
+				span({style: "display: flex; align-items: center;"},
+					this._practiceSpeedSlider.container,
+					this._practiceSpeedStepper,
+					this._practiceSpeedResetButton,
+				),
+			),
+			div({class: "selectRow"},
 				span({class: "tip", onclick: ()=>this._openPrompt("rhythm")}, "Rhythm:"),
 				div({class: "selectContainer"}, this._rhythmSelect),
+			),
+			div({class: "selectRow"},
+				span({class: "tip", onclick: ()=>this._openPrompt("beatsPerBar")}, "Time Sig:"),
+				this._timeSignatureButton,
 			),
 			div({class: "selectRow"},
 				span({class: "tip", title: "Custom name for active channel"}, "Ch Name:"),
@@ -553,6 +585,7 @@ export class SongEditor {
 				this._stopButton,
 				this._prevBarButton,
 				this._nextBarButton,
+				this._sustainPedalButton,
 			),
 			div({class: "playback-volume-controls"},
 				span({class: "volume-speaker"}),
@@ -609,6 +642,7 @@ export class SongEditor {
 			option({value: "forceRhythm"}, "Snap Notes To Rhythm"),
 		));
 		this._tempoSlider.container.style.flex = "1";
+		this._practiceSpeedSlider.container.style.flex = "1";
 		
 		this._phaseModGroup.appendChild(div({class: "selectRow", style: `color: ${ColorConfig.secondaryText}; height: 1em; margin-top: 0.5em;`},
 			div({style: "margin-right: .1em; visibility: hidden;"}, 1 + "."),
@@ -671,14 +705,28 @@ export class SongEditor {
 		this._editMenu.addEventListener("change", this._editMenuHandler);
 		this._optionsMenu.addEventListener("change", this._optionsMenuHandler);
 		this._tempoStepper.addEventListener("change", this._whenSetTempo);
+		this._practiceSpeedSlider.input.addEventListener("input", this._whenSetPracticeSpeedFromSlider);
+		this._practiceSpeedSlider.container.addEventListener("dblclick", this._resetPracticeSpeed);
+		this._practiceSpeedStepper.addEventListener("input", this._whenInputPracticeSpeedStepper);
+		this._practiceSpeedStepper.addEventListener("change", this._whenSetPracticeSpeedFromStepper);
+		this._practiceSpeedResetButton.addEventListener("click", this._resetPracticeSpeed);
 		this._scaleSelect.addEventListener("change", this._whenSetScale);
 		this._keySelect.addEventListener("change", this._whenSetKey);
 		this._rhythmSelect.addEventListener("change", this._whenSetRhythm);
 		this._channelNameInput.addEventListener("change", () => {
 			this.doc.record(new ChangeChannelName(this.doc, this.doc.channel, this._channelNameInput.value.trim()));
 		});
+		this._channelNameInput.addEventListener("keydown", this._stopKeyPropagation);
+		this._channelNameInput.addEventListener("keyup", this._stopKeyPropagation);
 		this._pitchedPresetSelect.addEventListener("change", this._whenSetPitchedPreset);
 		this._drumPresetSelect.addEventListener("change", this._whenSetDrumPreset);
+		this._presetSearchInput.addEventListener("input", this._whenPresetSearchChanged);
+		this._presetSearchInput.addEventListener("focus", this._whenPresetSearchFocus);
+		this._presetSearchInput.addEventListener("keydown", this._whenPresetSearchKeyDown);
+		this._presetSearchInput.addEventListener("keyup", this._stopKeyPropagation);
+		this._presetSearchClearButton.addEventListener("click", () => this._clearPresetSearch(false));
+		this._presetSearchResults.addEventListener("mousedown", (e: MouseEvent) => e.preventDefault());
+		document.addEventListener("pointerdown", this._onDocumentPointerDownForSearch);
 		this._algorithmSelect.addEventListener("change", this._whenSetAlgorithm);
 		this._instrumentsButtonBar.addEventListener("click", this._whenSelectInstrument);
 		this._instrumentCopyButton.addEventListener("click", this._copyInstrument);
@@ -712,6 +760,12 @@ export class SongEditor {
 		});
 		this._prevBarButton.addEventListener("click", this._whenPrevBarPressed);
 		this._nextBarButton.addEventListener("click", this._whenNextBarPressed);
+		this._sustainPedalButton.addEventListener("click", () => {
+			this.doc.toggleSustainPedalMarkingMode();
+		});
+		this._timeSignatureButton.addEventListener("click", () => {
+			this._openPrompt("beatsPerBar");
+		});
 		this._volumeSlider.input.addEventListener("input", this._setVolumeSlider);
 		this._zoomInButton.addEventListener("click", this._zoomIn);
 		this._zoomOutButton.addEventListener("click", this._zoomOut);
@@ -724,6 +778,7 @@ export class SongEditor {
 		this._noteFilterEditor.container.addEventListener("pointerdown", this._refocusStage);
 		this._harmonicsEditor.container.addEventListener("pointerdown", this._refocusStage);
 		this._tempoStepper.addEventListener("keydown", this._tempoStepperCaptureNumberKeys, false);
+		this._practiceSpeedStepper.addEventListener("keydown", this._tempoStepperCaptureNumberKeys, false);
 		this._addEnvelopeButton.addEventListener("click", this._addNewEnvelope);
 		this._patternArea.addEventListener("contextmenu", this._disableCtrlContextMenu);
 		this._trackArea.addEventListener("contextmenu", this._disableCtrlContextMenu);
@@ -924,16 +979,19 @@ export class SongEditor {
 		this._barScrollBar.container.style.display = this.doc.song.barCount > this.doc.trackVisibleBars ? "" : "none";
 		
 		if (this.doc.getFullScreen()) {
+			const curBeats: number = this.doc.song.getBeatsPerBar(this.doc.bar);
+			const prevBeats: number = this.doc.song.getBeatsPerBar(this.doc.bar - 1);
+			const nextBeats: number = this.doc.song.getBeatsPerBar(this.doc.bar + 1);
+
 			const semitoneHeight: number = this._patternEditorRow.clientHeight / this.doc.getVisiblePitchCount();
 			const targetBeatWidth: number = semitoneHeight * 5;
-			const minBeatWidth: number = this._patternEditorRow.clientWidth / (this.doc.song.beatsPerBar * 3);
-			const maxBeatWidth: number = this._patternEditorRow.clientWidth / (this.doc.song.beatsPerBar + 2);
+			const minBeatWidth: number = this._patternEditorRow.clientWidth / (curBeats * 3);
+			const maxBeatWidth: number = this._patternEditorRow.clientWidth / (curBeats + 2);
 			const beatWidth: number = Math.max(minBeatWidth, Math.min(maxBeatWidth, targetBeatWidth));
-			const patternEditorWidth: number = beatWidth * this.doc.song.beatsPerBar;
 			
-			this._patternEditorPrev.container.style.width = patternEditorWidth + "px";
-			this._patternEditor.container.style.width = patternEditorWidth + "px";
-			this._patternEditorNext.container.style.width = patternEditorWidth + "px";
+			this._patternEditorPrev.container.style.width = (beatWidth * prevBeats) + "px";
+			this._patternEditor.container.style.width = (beatWidth * curBeats) + "px";
+			this._patternEditorNext.container.style.width = (beatWidth * nextBeats) + "px";
 			this._patternEditorPrev.container.style.flexShrink = "0";
 			this._patternEditor.container.style.flexShrink = "0";
 			this._patternEditorNext.container.style.flexShrink = "0";
@@ -979,6 +1037,16 @@ export class SongEditor {
 			if (option.textContent != optionCommands[i]) option.textContent = optionCommands[i];
 		}
 		
+		if (this.doc.sustainPedalMarkingMode) {
+			this._sustainPedalButton.style.backgroundColor = "#52d6fc";
+			this._sustainPedalButton.style.color = "#000000";
+			this._sustainPedalButton.title = "Sustain Pedal Marking: ON (Shift+P)";
+		} else {
+			this._sustainPedalButton.style.backgroundColor = "";
+			this._sustainPedalButton.style.color = "";
+			this._sustainPedalButton.title = "Sustain Pedal Marking: OFF (Shift+P)";
+		}
+		
 		const channel: Channel = this.doc.song.channels[this.doc.channel];
 		const instrumentIndex: number = this.doc.getCurrentInstrument();
 		const instrument: Instrument = channel.instruments[instrumentIndex];
@@ -1003,7 +1071,44 @@ export class SongEditor {
 		setSelectedValue(this._keySelect, Config.keys.length - 1 - this.doc.song.key);
 		this._tempoSlider.updateValue(Math.max(0, Math.min(28, Math.round(4.0 + 9.0 * Math.log2(this.doc.song.tempo / 120.0)))));
 		this._tempoStepper.value = this.doc.song.tempo.toString();
+		const speedPercent: number = this.doc.tempoSpeedPercent;
+		this._practiceSpeedSlider.updateValue(Math.max(25, Math.min(200, speedPercent)));
+		if (document.activeElement !== this._practiceSpeedStepper) {
+			this._practiceSpeedStepper.value = speedPercent.toString();
+		}
+		const effectiveBpm: number = Math.round(this.doc.song.getTempoForBar(this.doc.bar) * (speedPercent / 100.0));
+		const speedModified: boolean = speedPercent !== 100;
+		this._practiceSpeedResetButton.style.color = speedModified ? ColorConfig.linkAccent : "";
+		this._practiceSpeedResetButton.style.fontWeight = speedModified ? "bold" : "";
+		this._practiceSpeedStepper.style.color = speedModified ? ColorConfig.linkAccent : "";
+		this._practiceSpeedResetButton.title = speedModified
+			? `Practice speed: ${speedPercent}% (${effectiveBpm} BPM effective). Click to reset to 100%`
+			: `Practice speed: 100% (${effectiveBpm} BPM). Click to reset to 100%`;
+		this._practiceSpeedStepper.title = `Practice speed % (${effectiveBpm} BPM effective)`;
 		setSelectedValue(this._rhythmSelect, this.doc.song.rhythm);
+		const curBeats: number = this.doc.song.getBeatsPerBar(this.doc.bar);
+		const curTempo: number = this.doc.song.getTempoForBar(this.doc.bar);
+		const hasTempoChanges: boolean = this.doc.song.barTempos != null && this.doc.song.barTempos.some(t => t > 0);
+		const changePoints: {bar: number, beats: number, tempo: number}[] = [];
+		let prevTs = -1;
+		let prevBpm = -1;
+		for (let b = 0; b < this.doc.song.barCount; b++) {
+			const bBeats = this.doc.song.getBeatsPerBar(b);
+			const bTempo = this.doc.song.getTempoForBar(b);
+			if (b === 0 || bBeats !== prevTs || bTempo !== prevBpm) {
+				changePoints.push({bar: b + 1, beats: bBeats, tempo: bTempo});
+				prevTs = bBeats;
+				prevBpm = bTempo;
+			}
+		}
+		if (changePoints.length > 1) {
+			const summary = changePoints.slice(0, 2).map(cp => `B${cp.bar}:${cp.beats}/4`).join(" ➔ ") + (changePoints.length > 2 ? "…" : "");
+			this._timeSignatureButton.textContent = `Bar ${this.doc.bar + 1}: ${curBeats}/4${hasTempoChanges ? ` • ${curTempo}` : ""} (${summary})`;
+			this._timeSignatureButton.title = `Current Bar: ${curBeats}/4 @ ${curTempo} BPM. Changes: ` + changePoints.map(cp => `Bar ${cp.bar}: ${cp.beats}/4 (${cp.tempo} BPM)`).join(", ") + " (Click to edit)";
+		} else {
+			this._timeSignatureButton.textContent = `${curBeats}/4` + (hasTempoChanges ? ` • ${curTempo}` : "");
+			this._timeSignatureButton.title = "Change Time Signatures, Beats Per Bar & Bar Tempo";
+		}
 		
 		const currentCustomPresetsJson: string = CustomPresetManager.exportPresetsJson();
 		if (this._lastPresetCategoryCount != EditorConfig.presetCategories.length || this._lastCustomPresetsJson != currentCustomPresetsJson) {
@@ -1528,6 +1633,12 @@ export class SongEditor {
 		const canPlayNotes: boolean = (!event.ctrlKey && !event.metaKey && needControlForShortcuts);
 		if (canPlayNotes) this._keyboardLayout.handleKeyEvent(event, true);
 		
+		if (event.shiftKey && (event.keyCode == 80 || event.key == "p" || event.key == "P" || event.code == "KeyP")) {
+			this._togglePedalMarkerAtCurrentLocation();
+			event.preventDefault();
+			return;
+		}
+		
 		switch (event.keyCode) {
 			case 27: // ESC key
 				if (!event.ctrlKey && !event.metaKey) {
@@ -1973,6 +2084,30 @@ export class SongEditor {
 	private _whenSetTempo = (): void => {
 		this.doc.record(new ChangeTempo(this.doc, -1, parseInt(this._tempoStepper.value) | 0));
 	}
+
+	private _whenSetPracticeSpeedFromSlider = (): void => {
+		this.doc.setTempoSpeedPercent(Number(this._practiceSpeedSlider.input.value));
+	}
+
+	private _whenInputPracticeSpeedStepper = (): void => {
+		const parsed: number = parseInt(this._practiceSpeedStepper.value, 10);
+		if (!isNaN(parsed) && parsed >= 10) {
+			this.doc.setTempoSpeedPercent(parsed);
+		}
+	}
+
+	private _whenSetPracticeSpeedFromStepper = (): void => {
+		const parsed: number = parseInt(this._practiceSpeedStepper.value, 10);
+		if (!isNaN(parsed)) {
+			this.doc.setTempoSpeedPercent(parsed);
+		}
+		this._practiceSpeedStepper.value = this.doc.tempoSpeedPercent.toString();
+	}
+
+	private _resetPracticeSpeed = (): void => {
+		this.doc.setTempoSpeedPercent(100);
+		this._refocusStage();
+	}
 	
 	private _whenSetScale = (): void => {
 		if (isNaN(<number> <unknown> this._scaleSelect.value)) {
@@ -2019,6 +2154,218 @@ export class SongEditor {
 	
 	private _whenSetDrumPreset = (): void => {
 		this._setPreset(this._drumPresetSelect.value);
+	}
+
+	private _stopKeyPropagation = (event: KeyboardEvent): void => {
+		event.stopPropagation();
+	}
+
+	private _whenPresetSearchChanged = (): void => {
+		this._presetSearchClearButton.style.display = this._presetSearchInput.value.length > 0 ? "" : "none";
+		this._updatePresetSearchResults();
+	}
+
+	private _whenPresetSearchFocus = (): void => {
+		if (this._presetSearchInput.value.trim().length > 0) {
+			this._updatePresetSearchResults();
+		}
+	}
+
+	private _clearPresetSearch(refocusStage: boolean): void {
+		this._presetSearchInput.value = "";
+		this._presetSearchClearButton.style.display = "none";
+		this._presetSearchResults.style.display = "none";
+		this._presetSearchFilteredItems = [];
+		this._presetSearchHighlightIndex = -1;
+		if (refocusStage) {
+			this._refocusStage();
+		} else {
+			this._presetSearchInput.focus();
+		}
+	}
+
+	private _onDocumentPointerDownForSearch = (event: PointerEvent): void => {
+		if (!this._presetSearchRow.contains(<Node>event.target)) {
+			this._presetSearchResults.style.display = "none";
+		}
+	}
+
+	private _whenPresetSearchKeyDown = (event: KeyboardEvent): void => {
+		event.stopPropagation();
+		if (event.key === "ArrowDown" || event.keyCode === 40) {
+			event.preventDefault();
+			if (this._presetSearchResults.style.display === "none") {
+				this._updatePresetSearchResults();
+			} else if (this._presetSearchFilteredItems.length > 0) {
+				this._presetSearchHighlightIndex = Math.min(this._presetSearchFilteredItems.length - 1, this._presetSearchHighlightIndex + 1);
+				this._updatePresetSearchHighlight();
+			}
+		} else if (event.key === "ArrowUp" || event.keyCode === 38) {
+			event.preventDefault();
+			if (this._presetSearchFilteredItems.length > 0) {
+				this._presetSearchHighlightIndex = Math.max(0, this._presetSearchHighlightIndex - 1);
+				this._updatePresetSearchHighlight();
+			}
+		} else if (event.key === "Enter" || event.keyCode === 13) {
+			event.preventDefault();
+			if (this._presetSearchFilteredItems.length > 0) {
+				const idx = this._presetSearchHighlightIndex >= 0 ? this._presetSearchHighlightIndex : 0;
+				const item = this._presetSearchFilteredItems[idx];
+				if (item) {
+					this._applyPresetSearchItem(item);
+				}
+			}
+		} else if (event.key === "Escape" || event.keyCode === 27) {
+			event.preventDefault();
+			if (this._presetSearchResults.style.display !== "none") {
+				this._presetSearchResults.style.display = "none";
+			} else {
+				this._clearPresetSearch(true);
+			}
+		}
+	}
+
+	private _updatePresetSearchHighlight(): void {
+		const children = this._presetSearchResults.children;
+		for (let i = 0; i < children.length; i++) {
+			const el = children[i] as HTMLElement;
+			if (!el.classList.contains("preset-search-item")) continue;
+			if (i === this._presetSearchHighlightIndex) {
+				el.classList.add("active");
+				el.scrollIntoView({block: "nearest"});
+			} else {
+				el.classList.remove("active");
+			}
+		}
+	}
+
+	private _updatePresetSearchResults(): void {
+		const rawQuery = this._presetSearchInput.value.trim().toLowerCase();
+		if (rawQuery.length === 0) {
+			this._presetSearchResults.style.display = "none";
+			this._presetSearchFilteredItems = [];
+			this._presetSearchHighlightIndex = -1;
+			return;
+		}
+
+		const tokens = rawQuery.split(/\s+/).filter(Boolean);
+		const isNoise: boolean = this.doc.song.getChannelIsNoise(this.doc.channel);
+		const allItems: Array<{label: string; category: string; kind: "preset" | "customPreset" | "soundfont"; value?: number; customPreset?: CustomPreset; sfPreset?: SoundFontPreset}> = [];
+		const seenSfKeys = new Set<string>();
+
+		// 1. Saved channel presets
+		for (const cp of CustomPresetManager.getPresetsForChannel(isNoise)) {
+			const instSuffix = cp.instruments.length > 1 ? ` (${cp.instruments.length})` : "";
+			allItems.push({label: cp.name + instSuffix, category: "Saved Preset", kind: "customPreset", customPreset: cp});
+		}
+
+		// 2. Custom types matching channel type
+		const customTypeValues: number[] = isNoise
+			? [InstrumentType.noise, InstrumentType.spectrum, InstrumentType.drumset, InstrumentType.soundfont]
+			: [InstrumentType.chip, InstrumentType.pwm, InstrumentType.supersaw, InstrumentType.harmonics, InstrumentType.pickedString, InstrumentType.spectrum, InstrumentType.fm, InstrumentType.soundfont];
+		for (const val of customTypeValues) {
+			const preset = EditorConfig.valueToPreset(val);
+			if (preset != null) {
+				allItems.push({label: preset.name, category: "Custom Type", kind: "preset", value: val});
+			}
+		}
+
+		// 3. Built-in and imported category presets
+		for (let categoryIndex = 1; categoryIndex < EditorConfig.presetCategories.length; categoryIndex++) {
+			const category: PresetCategory = EditorConfig.presetCategories[categoryIndex];
+			for (let presetIndex = 0; presetIndex < category.presets.length; presetIndex++) {
+				const preset: Preset = category.presets[presetIndex];
+				if ((preset.isNoise == true) === isNoise) {
+					allItems.push({
+						label: preset.name,
+						category: category.name,
+						kind: "preset",
+						value: (categoryIndex << 6) + presetIndex,
+					});
+					if (preset.settings && preset.settings.type === "soundfont") {
+						const sfKey = `${(preset.settings.soundfontName || "").toLowerCase()}|${preset.settings.soundfontBank ?? 0}|${preset.settings.soundfontProgram ?? 0}`;
+						seenSfKeys.add(sfKey);
+					}
+				}
+			}
+		}
+
+		// 4. Directly loaded SoundFont presets not already in presetCategories
+		for (const sf of SoundFontRegistry.getSoundFonts()) {
+			for (const sfPreset of sf.presets) {
+				const isSfDrum = sfPreset.isDrum || sfPreset.bank === 128;
+				if (isSfDrum !== isNoise) continue;
+				const sfKey = `${(sf.name || "").toLowerCase()}|${sfPreset.bank}|${sfPreset.preset}`;
+				if (seenSfKeys.has(sfKey)) continue;
+				allItems.push({
+					label: sfPreset.name,
+					category: `SF2: ${sf.name}`,
+					kind: "soundfont",
+					sfPreset,
+				});
+			}
+		}
+
+		const prefixMatches: typeof allItems = [];
+		const otherMatches: typeof allItems = [];
+		for (const item of allItems) {
+			const haystack = (item.label + " " + item.category).toLowerCase();
+			if (tokens.every(t => haystack.includes(t))) {
+				if (item.label.toLowerCase().startsWith(rawQuery)) {
+					prefixMatches.push(item);
+				} else {
+					otherMatches.push(item);
+				}
+			}
+		}
+
+		const maxResults = 60;
+		const combined = prefixMatches.concat(otherMatches);
+		this._presetSearchFilteredItems = combined.slice(0, maxResults);
+		this._presetSearchHighlightIndex = this._presetSearchFilteredItems.length > 0 ? 0 : -1;
+
+		while (this._presetSearchResults.firstChild) {
+			this._presetSearchResults.removeChild(this._presetSearchResults.firstChild);
+		}
+
+		if (this._presetSearchFilteredItems.length === 0) {
+			this._presetSearchResults.appendChild(div({class: "preset-search-empty"}, "No matching instruments"));
+		} else {
+			this._presetSearchFilteredItems.forEach((item, idx) => {
+				const row = div({
+					class: "preset-search-item" + (idx === 0 ? " active" : ""),
+					title: `${item.label} — ${item.category}`,
+				},
+					span({class: "preset-search-item-name"}, item.label),
+					span({class: "preset-search-item-cat"}, item.category),
+				);
+				row.addEventListener("click", () => this._applyPresetSearchItem(item));
+				this._presetSearchResults.appendChild(row);
+			});
+			if (combined.length > maxResults) {
+				this._presetSearchResults.appendChild(div({class: "preset-search-empty"}, `Showing top ${maxResults} of ${combined.length} matches`));
+			}
+		}
+
+		this._presetSearchResults.style.display = "";
+	}
+
+	private _applyPresetSearchItem(item: {label: string; category: string; kind: "preset" | "customPreset" | "soundfont"; value?: number; customPreset?: CustomPreset; sfPreset?: SoundFontPreset}): void {
+		if (item.kind === "customPreset" && item.customPreset != null) {
+			this.doc.record(new ChangeLoadChannelPreset(this.doc, item.customPreset));
+		} else if (item.kind === "preset" && item.value !== undefined) {
+			this.doc.record(new ChangePreset(this.doc, item.value));
+		} else if (item.kind === "soundfont" && item.sfPreset != null) {
+			const channelIndex = this.doc.channel;
+			const isNoise = this.doc.song.getChannelIsNoise(channelIndex);
+			const instrument = this.doc.song.channels[channelIndex].instruments[this.doc.getCurrentInstrument()];
+			const instObj = item.sfPreset.toInstrumentObject("soundfont", isNoise);
+			const group = new ChangeGroup();
+			group.append(new ChangePasteInstrument(this.doc, instrument, instObj));
+			group.append(new ChangeCustomizeInstrument(this.doc));
+			this.doc.record(group);
+		}
+		this._clearPresetSearch(true);
 	}
 	
 	private _setPreset(preset: string): void {
@@ -2245,6 +2592,9 @@ export class SongEditor {
 			case "markMovement":
 				this._openPrompt("markMovement");
 				break;
+			case "sustainPedal":
+				this.doc.toggleSustainPedalMarkingMode();
+				break;
 			case "aiGenerateSection":
 				this._openPrompt("aiGenerateSection");
 				break;
@@ -2318,5 +2668,41 @@ export class SongEditor {
 		this._optionsMenu.selectedIndex = 0;
 		this.doc.notifier.changed();
 		this.doc.prefs.save();
+	}
+
+	private _togglePedalMarkerAtCurrentLocation(): void {
+		this.doc.sustainPedalMarkingMode = true;
+		
+		const hovered = this._patternEditor.getHoveredStep32AndPitch();
+		let step32: number = -1;
+		let pitch: number = -1;
+		
+		if (hovered != null) {
+			step32 = hovered.step32;
+			pitch = hovered.pitch;
+		} else {
+			const pattern = this.doc.getCurrentPattern();
+			if (pattern != null && pattern.notes.length > 0) {
+				const lastNote = pattern.notes[pattern.notes.length - 1];
+				step32 = Math.floor(lastNote.start / 3);
+				pitch = lastNote.pitches[0];
+			} else {
+				const playheadInBar = this.doc.synth.playhead - this.doc.bar;
+				const clampedPlayhead = Math.max(0, Math.min(1, playheadInBar));
+				const curBeatsPerBar = this.doc.song.getBeatsPerBar(this.doc.bar);
+				step32 = Math.max(0, Math.min(curBeatsPerBar * 8 - 1, Math.floor(clampedPlayhead * curBeatsPerBar * 8)));
+				pitch = Math.floor(this.doc.getVisiblePitchCount() / 2) + this.doc.getBaseVisibleOctave(this.doc.channel) * Config.pitchesPerOctave;
+			}
+		}
+		
+		if (step32 >= 0 && pitch >= 0) {
+			const sequence = new ChangeSequence();
+			sequence.append(new ChangeEnsurePatternExists(this.doc, this.doc.channel, this.doc.bar));
+			const pattern = this.doc.getCurrentPattern();
+			if (pattern != null) {
+				sequence.append(new ChangeTogglePedalMarker(this.doc, pattern, step32, pitch));
+				this.doc.record(sequence);
+			}
+		}
 	}
 }

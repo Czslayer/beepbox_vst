@@ -986,13 +986,15 @@ document.head.appendChild(HTML.style({type: "text/css"}, `
 
 .beepboxEditor .instrument-bar {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 2px;
 }
 
 .beepboxEditor .instrument-bar button {
 	flex-grow: 1;
-	min-width: 0;
-	padding: 0;
+	min-width: 18px;
+	height: var(--button-size);
+	padding: 0 2px;
 	flex-basis: 0;
 	display: flex;
 	align-items: center;
@@ -1001,6 +1003,9 @@ document.head.appendChild(HTML.style({type: "text/css"}, `
 }
 
 .beepboxEditor .instrument-bar .remove-instrument, .beepboxEditor .instrument-bar .add-instrument {
+	flex-grow: 0;
+	flex-basis: var(--button-size);
+	min-width: var(--button-size);
 	max-width: var(--button-size);
 }
 
@@ -1127,9 +1132,122 @@ document.head.appendChild(HTML.style({type: "text/css"}, `
 	justify-content: space-between;
 }
 
+.beepboxEditor .selectRow.instrument-row {
+	height: auto;
+	min-height: var(--button-size);
+	align-items: flex-start;
+}
+
+.beepboxEditor .selectRow.instrument-row > :first-child {
+	line-height: var(--button-size);
+}
+
 .beepboxEditor .selectRow > :last-child {
 	width: 62.5%;
 	flex-shrink: 0;
+}
+
+.beepboxEditor .preset-search-container {
+	position: relative;
+	margin: 2px 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.beepboxEditor .preset-search-input-wrap {
+	position: relative;
+	display: flex;
+	align-items: center;
+}
+
+.beepboxEditor .preset-search-input {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 3px 22px 3px 6px;
+	font-size: 11px;
+	border-radius: 4px;
+	background: ${ColorConfig.uiWidgetBackground};
+	border: 1px solid ${ColorConfig.uiWidgetFocus};
+	color: ${ColorConfig.primaryText};
+}
+
+.beepboxEditor .preset-search-input::placeholder {
+	color: ${ColorConfig.secondaryText};
+	opacity: 0.85;
+}
+
+.beepboxEditor .preset-search-clear {
+	position: absolute;
+	right: 2px;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	background: transparent;
+	border: none;
+	color: ${ColorConfig.secondaryText};
+	cursor: pointer;
+	font-size: 13px;
+	line-height: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.beepboxEditor .preset-search-clear:hover {
+	color: ${ColorConfig.primaryText};
+}
+
+.beepboxEditor .preset-search-results {
+	position: absolute;
+	top: 100%;
+	left: 0;
+	right: 0;
+	max-height: 220px;
+	overflow-y: auto;
+	z-index: 90;
+	margin-top: 2px;
+	background: ${ColorConfig.editorBackground};
+	border: 1px solid ${ColorConfig.uiWidgetFocus};
+	border-radius: 4px;
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.beepboxEditor .preset-search-item {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 6px;
+	font-size: 11px;
+	cursor: pointer;
+	color: ${ColorConfig.primaryText};
+	border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+}
+
+.beepboxEditor .preset-search-item:hover,
+.beepboxEditor .preset-search-item.active {
+	background: ${ColorConfig.uiWidgetFocus};
+}
+
+.beepboxEditor .preset-search-item-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex: 1;
+}
+
+.beepboxEditor .preset-search-item-cat {
+	font-size: 9px;
+	color: ${ColorConfig.secondaryText};
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+.beepboxEditor .preset-search-empty {
+	padding: 6px 8px;
+	font-size: 11px;
+	color: ${ColorConfig.secondaryText};
+	text-align: center;
 }
 
 .beepboxEditor .menu-area {
